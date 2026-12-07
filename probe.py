@@ -14,6 +14,7 @@
 
 import gc
 import json
+import math
 import os
 import random
 import subprocess
@@ -44,11 +45,8 @@ EMBED_BATCH_SIZE = 512
 # Fork preserves local dataset classes and configured roots on Python 3.14.
 EMBED_NUM_WORKERS = 16
 SEGMENTATION_EPOCHS = {"pannuke": 30, "segpath_epithelial": 9, "segpath_lymphocytes": 21}
-SEGMENTATION_HYPERPARAMETERS = {
-    "pannuke": (1e-3, 1e-4),
-    "segpath_epithelial": (1e-4, 1e-3),
-    "segpath_lymphocytes": (1e-3, 1e-4),
-}
+SEGMENTATION_LR = 1e-3
+SEGMENTATION_WEIGHT_DECAY = 1e-4
 SEGMENTATION_NUM_CLASSES = {"pannuke": 6, "segpath_epithelial": 2, "segpath_lymphocytes": 2}
 SEGMENTATION_DECODER_DIM = 192
 SEGMENTATION_BATCH_SIZE = 64
@@ -360,18 +358,20 @@ def embed_classification_dataset(model, mean, std, dataset, split, device, trans
     return np.concatenate(embs, axis=0).astype(np.float32), np.concatenate(labels, axis=0).astype(np.int64)
 
 
-# Multiclass Dice loss for the THUNDER segmentation probes; mask gates invalid pixels.
-# Vendored from Thunder (thunder/src/thunder/utils/dice_loss.py).
-def multiclass_dice_loss(pred, label, mask, smooth=1.0):
-    pred = F.softmax(pred, dim=1)
-    num_classes = pred.shape[1]
-    target = label.clone()
-    target[~mask] = num_classes
-    target = F.one_hot(target, num_classes=num_classes + 1)[..., :-1].permute(0, 3, 1, 2)
-    mask = mask.unsqueeze(1)
-    intersection = (pred * target * mask).sum(dim=(0, 2, 3))
-    union = (pred * mask).sum(dim=(0, 2, 3)) + (target * mask).sum(dim=(0, 2, 3))
-    return 1.0 - ((2.0 * intersection + smooth) / (union + smooth)).mean()
+# Cross-entropy plus present-class foreground Soft-Dice; CE prevents all-background gradient death
+# while masking absent foreground classes stops empty batches from suppressing rare classes.
+def segmentation_loss(pred, label, mask, smooth=1.0):
+    log_probs = F.log_softmax(pred, dim=1)
+    probs = log_probs.exp()
+    target = F.one_hot(label.masked_fill(~mask, 0), num_classes=pred.shape[1]).permute(0, 3, 1, 2)
+    m = mask.unsqueeze(1)
+    ce = -(log_probs * target * m).sum() / m.sum().clamp(min=1)
+    inter = (probs[:, 1:] * target[:, 1:] * m).sum(dim=(0, 2, 3))
+    tgt = (target[:, 1:] * m).sum(dim=(0, 2, 3))
+    union = (probs[:, 1:] * m).sum(dim=(0, 2, 3)) + tgt
+    present = (tgt > 0).to(probs.dtype)
+    dice = (2.0 * inter + smooth) / (union + smooth)
+    return ce + (present * (1.0 - dice)).sum() / present.sum().clamp(min=1)
 
 
 # Pre-LN transformer decoder block (qkv attention + MLP) used inside MaskTransformer.
@@ -408,51 +408,46 @@ def _init_seg_weights(m):
         nn.init.constant_(m.weight, 1.0)
 
 
-# Segmentation decoder vendored from Thunder (thunder/src/thunder/models/task_specific_models.py).
-# Project frozen encoder patch tokens into d_model, append n_cls learnable class tokens, run a
-# few decoder blocks, then emit low-resolution class masks; the probe upsamples them to each
-# task's label resolution.
+# Segmentation decoder adapted from THUNDER's MaskTransformer. Normalizes frozen encoder tokens,
+# runs two decoder blocks with n_cls learnable class tokens, and outputs scaled cosine logits
+# (replacing LayerNorm(n_cls) so binary tasks cannot collapse into a ±sign() step function).
 class MaskTransformer(nn.Module):
     def __init__(self, n_cls, d_encoder, n_layers=2, n_heads=8, d_model=768, d_ff=3072):
         super().__init__()
-        self.d_encoder = d_encoder
-        self.n_layers = n_layers
-        self.n_cls = n_cls
-        self.d_model = d_model
-        self.d_ff = d_ff
-        self.scale = d_model ** -0.5
+        self.d_encoder, self.n_layers, self.n_cls = d_encoder, n_layers, n_cls
+        self.d_model, self.d_ff, self.scale = d_model, d_ff, d_model ** -0.5
         self.blocks = nn.ModuleList(_SegBlock(d_model, n_heads, d_ff) for _ in range(n_layers))
         self.cls_emb = nn.Parameter(torch.randn(1, n_cls, d_model))
         self.proj_dec = nn.Linear(d_encoder, d_model)
         self.proj_patch = nn.Parameter(self.scale * torch.randn(d_model, d_model))
         self.proj_classes = nn.Parameter(self.scale * torch.randn(d_model, d_model))
         self.decoder_norm = nn.LayerNorm(d_model)
-        self.mask_norm = nn.LayerNorm(n_cls)
+        self.logit_scale = nn.Parameter(torch.tensor(10.0))
+        self.logit_bias = nn.Parameter(torch.zeros(n_cls))
         self.apply(_init_seg_weights)
         trunc_normal_(self.cls_emb, std=0.02)
 
     def forward(self, x):
         b, n, _ = x.shape
         gs = int(n ** 0.5)
-        x = self.proj_dec(x)
+        x = self.proj_dec(F.layer_norm(x, (x.shape[-1],)))
         x = torch.cat([x, self.cls_emb.expand(b, -1, -1)], dim=1)
         for blk in self.blocks:
             x = blk(x)
         x = self.decoder_norm(x)
-        patches, cls_seg = x[:, : -self.n_cls] @ self.proj_patch, x[:, -self.n_cls :] @ self.proj_classes
-        patches = patches / patches.norm(dim=-1, keepdim=True)
-        cls_seg = cls_seg / cls_seg.norm(dim=-1, keepdim=True)
-        masks = self.mask_norm(patches @ cls_seg.transpose(1, 2))
+        patches = F.normalize(x[:, : -self.n_cls] @ self.proj_patch, dim=-1)
+        cls_seg = F.normalize(x[:, -self.n_cls :] @ self.proj_classes, dim=-1)
+        masks = self.logit_scale * (patches @ cls_seg.transpose(1, 2)) + self.logit_bias
         return masks.reshape(b, gs, gs, self.n_cls).permute(0, 3, 1, 2)
 
 
-# Load one manifest-selected THUNDER segmentation split and extract dense frozen tokens once.
+# Load one manifest-selected THUNDER segmentation split and cache dense frozen tokens in fp16.
 def embed_segmentation_dataset(model, mean, std, dataset, split, device, transform):
     from concurrent.futures import ThreadPoolExecutor
 
     # Threads keep PNG decoding parallel without forking an initialized CUDA process.
     tiles = SegmentationDataset(dataset, split, transform)
-    feats, scales, labels = [], [], []
+    feats, labels = [], []
     autocast = torch.autocast(device_type="cuda", dtype=torch.float16)
     with torch.no_grad():
         batch_images, batch_labels = [], []
@@ -464,28 +459,23 @@ def embed_segmentation_dataset(model, mean, std, dataset, split, device, transfo
                         images = torch.stack(batch_images).to(device)
                         with autocast:
                             batch_feats = model.encode_image((images - mean) / std)
-                        batch_feats = batch_feats.float()
-                        batch_scales = batch_feats.abs().amax(dim=-1, keepdim=True).clamp_min_(1e-12).div_(127).to(torch.float16)
-                        feats.append(torch.clamp(torch.round(batch_feats / batch_scales.float()), -127, 127).to(torch.int8).cpu())
-                        scales.append(batch_scales.cpu())
+                        feats.append(batch_feats.to(torch.float16).cpu())
                         labels.append(torch.stack(batch_labels).to(torch.int8))
                         batch_images, batch_labels = [], []
-    return torch.cat(feats), torch.cat(scales), torch.cat(labels)
+    return torch.cat(feats), torch.cat(labels)
 
 
-# Train the THUNDER MaskTransformer for a fixed task schedule, then score the
-# complete validation split once. Validation never selects a checkpoint.
+# Train MaskTransformer for a fixed task schedule with warmup + cosine decay, then score the
+# complete validation split once with global foreground macro-Dice/Jaccard (excluding class 0).
 def inline_segmentation_f1(model, mean, std, dataset, device, transform):
-    import numpy as np
-
     started_at = time.monotonic()
-    train_feats, train_scales, train_labels = embed_segmentation_dataset(model, mean, std, dataset, "train", device, transform)
-    val_feats, val_scales, val_labels = embed_segmentation_dataset(model, mean, std, dataset, "val", device, transform)
-    feature_cache_bytes = train_feats.numel() + val_feats.numel() + 2 * (train_scales.numel() + val_scales.numel())
-    features_on_gpu = feature_cache_bytes <= 24 * 1024 ** 3
+    train_feats, train_labels = embed_segmentation_dataset(model, mean, std, dataset, "train", device, transform)
+    val_feats, val_labels = embed_segmentation_dataset(model, mean, std, dataset, "val", device, transform)
+    # Cache fp16 patch tokens on GPU whenever free VRAM leaves 4 GiB for the decoder.
+    torch.cuda.empty_cache()
+    features_on_gpu = train_feats.nbytes + val_feats.nbytes <= torch.cuda.mem_get_info(device)[0] - 4 * 1024 ** 3
     if features_on_gpu:
-        train_feats, train_scales = train_feats.to(device), train_scales.to(device)
-        val_feats, val_scales = val_feats.to(device), val_scales.to(device)
+        train_feats, val_feats = train_feats.to(device), val_feats.to(device)
     n_cls = SEGMENTATION_NUM_CLASSES[dataset]
     torch.manual_seed(THUNDER_PROBE_SEED)
     torch.cuda.manual_seed_all(THUNDER_PROBE_SEED)
@@ -499,63 +489,65 @@ def inline_segmentation_f1(model, mean, std, dataset, device, transform):
         d_ff=SEGMENTATION_DECODER_DIM * 4,
     ).to(device)
     decoder = torch.compile(head)
-    lr, weight_decay = SEGMENTATION_HYPERPARAMETERS[dataset]
-    optimizer = torch.optim.Adam(head.parameters(), lr=lr, weight_decay=weight_decay)
+    decay = [p for n, p in head.named_parameters() if p.ndim >= 2 and n != "cls_emb"]
+    no_decay = [p for n, p in head.named_parameters() if p.ndim < 2 or n == "cls_emb"]
+    optimizer = torch.optim.AdamW(
+        [{"params": decay, "weight_decay": SEGMENTATION_WEIGHT_DECAY}, {"params": no_decay, "weight_decay": 0.0}],
+        lr=SEGMENTATION_LR,
+    )
+    steps_per_epoch = (len(train_feats) + SEGMENTATION_BATCH_SIZE - 1) // SEGMENTATION_BATCH_SIZE
+    total_steps = SEGMENTATION_EPOCHS[dataset] * steps_per_epoch
+    step = 0
     for _ in range(SEGMENTATION_EPOCHS[dataset]):
         head.train()
-        # Match THUNDER's cached loader: draw its iterator seed on CPU, then
-        # construct the shuffled CPU indices from a fresh seeded generator.
+        # Match THUNDER's cached loader RNG stream for deterministic epoch shuffling.
         torch.empty((), dtype=torch.int64).random_()
         shuffle_seed = int(torch.empty((), dtype=torch.int64).random_().item())
         order = torch.randperm(len(train_feats), generator=torch.Generator().manual_seed(shuffle_seed))
         for start in range(0, len(order), SEGMENTATION_BATCH_SIZE):
+            step += 1
+            mult = step / steps_per_epoch if step <= steps_per_epoch else 0.5 * (1.0 + math.cos(math.pi * (step - steps_per_epoch) / max(1, total_steps - steps_per_epoch)))
+            for pg in optimizer.param_groups:
+                pg["lr"] = SEGMENTATION_LR * mult
             idx = order[start:start + SEGMENTATION_BATCH_SIZE]
             labels = train_labels[idx].to(device=device, dtype=torch.long)
-            if features_on_gpu:
-                gpu_idx = idx.to(device)
-                batch_feats = train_feats[gpu_idx].float() * train_scales[gpu_idx].float()
-            else:
-                batch_feats = train_feats[idx].to(device).float() * train_scales[idx].to(device).float()
+            batch_feats = train_feats[idx.to(device)].float() if features_on_gpu else train_feats[idx].to(device).float()
             logits = F.interpolate(decoder(batch_feats), labels.shape[-2:], mode="bilinear")
-            loss = multiclass_dice_loss(logits, labels, labels != -1)
+            loss = segmentation_loss(logits, labels, labels != -1)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(head.parameters(), 1.0)
             optimizer.step()
-        # THUNDER constructs a non-shuffled validation iterator after each
-        # epoch. Consume its base-seed draw without reading validation data so
-        # the next training epoch follows the same RNG stream.
         torch.empty((), dtype=torch.int64).random_()
 
-    rows = []
+    # Accumulate TP, FP, FN globally per foreground class (c >= 1) before dividing once.
+    tp = torch.zeros(n_cls - 1, dtype=torch.int64, device=device)
+    fp = torch.zeros(n_cls - 1, dtype=torch.int64, device=device)
+    fn = torch.zeros(n_cls - 1, dtype=torch.int64, device=device)
     head.eval()
     with torch.no_grad():
         for start in range(0, len(val_feats), SEGMENTATION_BATCH_SIZE):
             labels = val_labels[start:start + SEGMENTATION_BATCH_SIZE].to(device=device, dtype=torch.long)
-            batch_feats = val_feats[start:start + SEGMENTATION_BATCH_SIZE].to(device).float() * val_scales[start:start + SEGMENTATION_BATCH_SIZE].to(device).float()
-            logits = decoder(batch_feats)
-            pred = F.interpolate(logits, labels.shape[-2:], mode="bilinear").argmax(1)
+            batch_feats = val_feats[start:start + SEGMENTATION_BATCH_SIZE].float() if features_on_gpu else val_feats[start:start + SEGMENTATION_BATCH_SIZE].to(device).float()
+            pred = F.interpolate(decoder(batch_feats), labels.shape[-2:], mode="bilinear").argmax(1)
             valid = labels != -1
-            tp, fp, fn = [], [], []
-            for class_id in range(n_cls):
+            for class_id in range(1, n_cls):
                 pc, tc = pred == class_id, labels == class_id
-                tp.append((pc & tc & valid).sum((1, 2))); fp.append((pc & ~tc & valid).sum((1, 2))); fn.append((~pc & tc & valid).sum((1, 2)))
-            tp, fp, fn = torch.stack(tp, 1).double(), torch.stack(fp, 1).double(), torch.stack(fn, 1).double()
-            present = tp + fp + fn > 0
-            class_f1 = 2 * tp / (2 * tp + fp + fn).clamp(min=1)
-            f1 = class_f1.sum(1) / present.sum(1)
-            jaccard = (tp / (tp + fp + fn).clamp(min=1)).sum(1) / present.sum(1)
-            pixel_counts = valid.sum((1, 2)).double()
-            keep = pixel_counts > 0
-            rows.append(torch.stack((f1[keep], jaccard[keep], pixel_counts[keep], (labels.masked_fill(~valid, 0).sum((1, 2))[keep] == 0).double()), 1).cpu())
-    values = torch.cat(rows).numpy()
-    weights = values[:, 2].astype(np.float32); background_only = values[:, 3].astype(bool)
-    weights[~background_only] *= max(1.0, background_only.mean() * 16.0)
+                tp[class_id - 1] += (pc & tc & valid).sum()
+                fp[class_id - 1] += (pc & ~tc & valid).sum()
+                fn[class_id - 1] += (~pc & tc & valid).sum()
+    tp_d, fp_d, fn_d = tp.double(), fp.double(), fn.double()
+    class_f1 = 2 * tp_d / (2 * tp_d + fp_d + fn_d).clamp(min=1)
+    class_jaccard = tp_d / (tp_d + fp_d + fn_d).clamp(min=1)
+    w = (tp_d + fn_d).sqrt()
+    w = w / w.sum().clamp(min=1)
     result = {
-        "seg_val_f1": float(np.average(values[:, 0], weights=weights)),
-        "seg_val_jaccard": float(np.average(values[:, 1], weights=weights)),
+        "seg_val_f1": float((class_f1 * w).sum()),
+        "seg_val_jaccard": float((class_jaccard * w).sum()),
+        "per_class_f1": [float(v) for v in class_f1.cpu()],
         "epochs": SEGMENTATION_EPOCHS[dataset],
-        "lr": lr,
-        "weight_decay": weight_decay,
+        "lr": SEGMENTATION_LR,
+        "weight_decay": SEGMENTATION_WEIGHT_DECAY,
         "selection_split": None,
         "decoder_dim": SEGMENTATION_DECODER_DIM,
         "encoder_tokens": train_feats.shape[1],

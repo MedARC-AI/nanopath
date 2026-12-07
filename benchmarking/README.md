@@ -34,7 +34,7 @@ Classification, segmentation, progression, mutation, survival, and robustness co
 | Family | Datasets | Scored metric | Protocol details |
 |---|---|---|---|
 | Classification | BACH, BRACS, BreaKHis, CRC, ESCA, MHIST, PCam, SPIDER breast/colorectal/skin/thorax, WILDS | macro-F1 | [classification.md](classification.md) |
-| Segmentation | PanNuke, SegPath epithelial, SegPath lymphocytes | THUNDER weighted per-image macro-F1 | [segmentation.md](segmentation.md) |
+| Segmentation | PanNuke, SegPath epithelial, SegPath lymphocytes | Global sqrt-support-weighted foreground F1 (excluding background) | [segmentation.md](segmentation.md) |
 | Progression | UCLA Lung | macro-OVR AUC | [slide_probes.md](slide_probes.md) |
 | Mutation | SurGen RAS | macro-OVR AUC | [slide_probes.md](slide_probes.md) |
 | Survival | LEOPARD BCR, CPTAC-PDA OS | Harrell c-index | [slide_probes.md](slide_probes.md) |
@@ -58,7 +58,7 @@ We try to reduce overlap between our pretraining dataset (TCGA) and downstream d
 
 `nanopath-evals` operates on frozen representations from one eval-mode forward pass per tile. Protocol v3 fixes the readout of nanopath models: classification, slide and CRoMa probes consume the final-layer CLS token `model(x)["cls"]`, and segmentation consumes the final-layer patch tokens `model(x)["patches"]` on the native patch grid. Before probing, `probe.py` runs a fixed 4-tile batch and asserts that every weight-carrying module runs once per pass on exactly those tiles, that both outputs are `embed_dim` wide, and that eval-mode output equals train-mode output. Frozen baselines keep their published `probe_features()` / `encode_image()` adapters, and CRoMa reads `probe_features()` like the other pooled probes.
 
-Encoder inference uses fp16 autocast and caches classification/slide embeddings as float32. Segmentation patch vectors are cached as per-vector signed int8 plus fp16 scales. See [validation.md](validation.md) for release timing and validation evidence.
+Encoder inference uses fp16 autocast and caches classification/slide embeddings as float32. Segmentation patch vectors are cached directly in fp16. See [validation.md](validation.md) for release timing and validation evidence.
 
 ## Files
 
