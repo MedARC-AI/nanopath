@@ -44,9 +44,11 @@ assert all(set(spec) == {"root", "train", "val"} for family in ("classification"
 EMBED_BATCH_SIZE = 512
 # Fork preserves local dataset classes and configured roots on Python 3.14.
 EMBED_NUM_WORKERS = 16
-SEGMENTATION_EPOCHS = {"pannuke": 30, "segpath_epithelial": 9, "segpath_lymphocytes": 21}
+SEGMENTATION_TARGET_STEPS = 2500
+SEGMENTATION_MAX_EPOCHS = 30
+SEGMENTATION_WARMUP_FRAC = 0.1
 SEGMENTATION_LR = 1e-3
-SEGMENTATION_WEIGHT_DECAY = 1e-4
+SEGMENTATION_WEIGHT_DECAY = 1e-2
 SEGMENTATION_NUM_CLASSES = {"pannuke": 6, "segpath_epithelial": 2, "segpath_lymphocytes": 2}
 SEGMENTATION_DECODER_DIM = 192
 SEGMENTATION_BATCH_SIZE = 64
@@ -496,9 +498,11 @@ def inline_segmentation_f1(model, mean, std, dataset, device, transform):
         lr=SEGMENTATION_LR,
     )
     steps_per_epoch = (len(train_feats) + SEGMENTATION_BATCH_SIZE - 1) // SEGMENTATION_BATCH_SIZE
-    total_steps = SEGMENTATION_EPOCHS[dataset] * steps_per_epoch
+    epochs = min(SEGMENTATION_MAX_EPOCHS, max(1, round(SEGMENTATION_TARGET_STEPS / steps_per_epoch)))
+    total_steps = epochs * steps_per_epoch
+    warmup_steps = max(1, round(SEGMENTATION_WARMUP_FRAC * total_steps))
     step = 0
-    for _ in range(SEGMENTATION_EPOCHS[dataset]):
+    for _ in range(epochs):
         head.train()
         # Match THUNDER's cached loader RNG stream for deterministic epoch shuffling.
         torch.empty((), dtype=torch.int64).random_()
@@ -506,7 +510,7 @@ def inline_segmentation_f1(model, mean, std, dataset, device, transform):
         order = torch.randperm(len(train_feats), generator=torch.Generator().manual_seed(shuffle_seed))
         for start in range(0, len(order), SEGMENTATION_BATCH_SIZE):
             step += 1
-            mult = step / steps_per_epoch if step <= steps_per_epoch else 0.5 * (1.0 + math.cos(math.pi * (step - steps_per_epoch) / max(1, total_steps - steps_per_epoch)))
+            mult = step / warmup_steps if step <= warmup_steps else 0.5 * (1.0 + math.cos(math.pi * (step - warmup_steps) / max(1, total_steps - warmup_steps)))
             for pg in optimizer.param_groups:
                 pg["lr"] = SEGMENTATION_LR * mult
             idx = order[start:start + SEGMENTATION_BATCH_SIZE]
@@ -545,7 +549,8 @@ def inline_segmentation_f1(model, mean, std, dataset, device, transform):
         "seg_val_f1": float((class_f1 * w).sum()),
         "seg_val_jaccard": float((class_jaccard * w).sum()),
         "per_class_f1": [float(v) for v in class_f1.cpu()],
-        "epochs": SEGMENTATION_EPOCHS[dataset],
+        "epochs": epochs,
+        "steps": total_steps,
         "lr": SEGMENTATION_LR,
         "weight_decay": SEGMENTATION_WEIGHT_DECAY,
         "selection_split": None,

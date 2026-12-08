@@ -57,18 +57,23 @@ and cosine mask logits scaled by a learned temperature plus per-class bias
 (replacing THUNDER's `LayerNorm(n_cls)`, which collapses binary logits into a
 `±sign()` step function). The backbone remains frozen.
 
-| Task | Epochs | AdamW learning rate | Weight decay | Classes |
-|---|---:|---:|---:|---:|
-| PanNuke | 30 | 1e-3 | 1e-4 | 6 |
-| SegPath epithelial | 9 | 1e-3 | 1e-4 | 2 |
-| SegPath lymphocytes | 21 | 1e-3 | 1e-4 | 2 |
+Every task uses the same fixed step budget (`2,500` target optimizer steps,
+capped at `30` epochs to limit repetition on small datasets, so
+`epochs = min(30, max(1, round(2500 / ceil(N_train / 64))))`), eliminating
+per-dataset epoch tuning:
 
-Batch size is 64, optimized with `AdamW` (no decay on 1D params or `cls_emb`),
-a 1-epoch linear warmup followed by cosine decay to 0, and gradient clipping at
-1.0. The objective is masked cross-entropy plus batch-level foreground Soft-Dice
-(`c >= 1`) averaged over classes present in the batch, preventing both
-all-background gradient death on sparse foreground tasks and absent-class
-suppression on rare classes.
+| Task | Epochs | Steps | AdamW learning rate | Weight decay | Classes |
+|---|---:|---:|---:|---:|---:|
+| PanNuke | 30 | 1,260 | 1e-3 | 1e-2 | 6 |
+| SegPath epithelial | 5 | 2,560 | 1e-3 | 1e-2 | 2 |
+| SegPath lymphocytes | 8 | 2,616 | 1e-3 | 1e-2 | 2 |
+
+Batch size is 64, optimized with `AdamW` (decoupled weight decay `1e-2`; no
+decay on 1D params or `cls_emb`), a `10%` linear step warmup followed by cosine
+decay to `0`, and gradient clipping at `1.0`. The objective is masked
+cross-entropy plus batch-level foreground Soft-Dice (`c >= 1`) averaged over
+classes present in the batch, preventing both all-background gradient death on
+sparse foreground tasks and absent-class suppression on rare classes.
 The fixed final epoch is scored once; validation never selects a checkpoint,
 learning rate, or decay. Decoder initialization and training use seed 0. Only
 decoder attention is forced through PyTorch's deterministic math SDPA kernel;
