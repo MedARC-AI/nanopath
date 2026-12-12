@@ -108,7 +108,7 @@ def train_sae(tiles, all_labels, cfg, model_cfg, seed, run_name, wandb_dir, weig
 # CONCEPT LABELING
 # -------------------------------------------------------------------------------------------------
 
-# Offline, once per SAE: each latent's Pearson correlation with every label on the given tiles, and its labels sorted strongest first.
+# Offline, once per SAE: each latent's Pearson correlation with every label on the given tiles, and its labels ranked by absolute correlation.
 def label_concepts(sae_embeddings, targets, labels):  # sae_embeddings: (N, dict_size) on the CPU, targets: (N, T) float on the CPU, labels: T names
     # STEP 1: Pearson correlation of every latent with every label, one scipy call per pair
     embeddings_np, targets_np = sae_embeddings.numpy(), targets.numpy()
@@ -118,27 +118,23 @@ def label_concepts(sae_embeddings, targets, labels):  # sae_embeddings: (N, dict
             # correlate a certain latent channel's activations across the given tiles with the selected label's raw values on those tiles
             correlations[latent, label] = float(pearsonr(embeddings_np[:, latent], targets_np[:, label])[0])
     # a latent that never fires has zero variance, so pearsonr gives NaN there: its correlation is 0
-    correlations = correlations.nan_to_num(0.0)
+    correlations = correlations.nan_to_num(0.0)  # (dict_size, T) signed: the sign says which side of the label the latent is on
 
-    # STEP 2: sort each latent's labels by correlation, strongest first, keeping the names with their scores
-    ranked_correlations, ranking = correlations.sort(dim=1, descending=True)  # (dict_size, T) each
+    # STEP 2: rank each latent's labels by absolute correlation, strongest link first, a strong negative link counts as much as a positive one
+    abs_correlations = correlations.abs()  # (dict_size, T) the strength of each link
+    ranking = abs_correlations.argsort(dim=1, descending=True).tolist()  # (dict_size, T) label indices, strongest first
     ranked_labels = []
-    for latent_ranking in ranking.tolist():
-        ranked_labels.append([labels[label] for label in latent_ranking])  # (T,) names, the most correlated first
+    for latent, latent_ranking in enumerate(ranking):
+        ranked_labels.append([(labels[label], correlations[latent, label].item()) for label in latent_ranking])  # (T,) (name, signed correlation) pairs
 
-    return {"ranked_labels": ranked_labels, "ranked_correlations": ranked_correlations}
+    return {"ranked_labels": ranked_labels, "correlations": correlations}
 
 
-# Online, per tile: the top num_labels distinct labels, strongest first; fewer if the tile has fewer distinct labels.
-def top_labels(sae_embedding, naming, num_labels):
-    values, latents = sae_embedding.sort(descending=True)  # (dict_size,) each
-    labels, seen = [], set()
+# Online, per tile: the top num_latents latents that fire, each with all its labels as (label, signed correlation), strongest link first.
+def top_labels(sae_embedding, naming, num_latents):
+    values, latents = sae_embedding.topk(num_latents)  # (num_latents,) each
+    active = []
     for value, latent_index in zip(values.tolist(), latents.tolist()):
-        if value == 0 or len(labels) == num_labels:  # zeros come last (the code is sparse), stop once K distinct labels are found
-            break
-        label = naming["ranked_labels"][latent_index][0]  # the label this latent matches best
-        if label not in seen:  # keep each label at its strongest latent only
-            seen.add(label)
-            labels.append({"label": label, "latent_index": latent_index, "activation": value,
-                           "correlation": naming["ranked_correlations"][latent_index, 0].item()})
-    return labels
+        if value > 0:  # inactive latents are skipped
+            active.append({"latent_index": latent_index, "activation": value, "labels": naming["ranked_labels"][latent_index]})
+    return active

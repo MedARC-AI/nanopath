@@ -79,7 +79,6 @@ def load_dataset(identifier, dataset_roots):
 # One layer of an extraction (layout in README.md): row i of every file is the i-th sampled tile. The constructor sends nothing to `device`: the tensors are CPU tensors in memory
 # (the big files `patch_tokens` and `image` are memory-mapped and only opened when enabled), all of them are private, and the two ways out, get_block (a whole small block) and DeviceLoader (batches, below), are the only
 # places that move data to the device; __getitem__ returns one example as CPU tensors. A part that is not enabled is an empty tensor, so items always have the same keys.
-# Only two facts are public: label_names and vector_types.
 class ActivationDataset(torch.utils.data.Dataset):
     def __init__(self, data_dir, layer_name, device, patch_tokens=False, image=False):
         data_dir = Path(data_dir)
@@ -92,9 +91,9 @@ class ActivationDataset(torch.utils.data.Dataset):
             "patch_mean": torch.load(data_dir / "precomputed" / f"{layer_name}_patch_mean.pt"),
         }
         self._images = torch.load(data_dir / "images.pt", mmap=True) if image else None  # (N, 3, H, W)
-        self._labels = torch.load(data_dir / "labels.pt")  # e.g. {"medical_center": tensor([0, 1, 1, 0, ...])} - each tensor holds one integer per datapoint (int representation of metadata strings)
-        # the two public facts
+        self._labels = torch.load(data_dir / "labels.pt")  # e.g. {"medical_center": tensor([0, 1, 1, 0, ...])} - one value per datapoint: an integer for categorical labels, a float for continuous ones
         self.label_names = json.loads((data_dir / "label_names.json").read_text())  # e.g. {"medical_center": ["center_a", "center_b"]} - this maps the integers back to human readable strings
+        self.label_type = json.loads((data_dir / "label_type.json").read_text())  # e.g. {"medical_center": "categorical", "brightness": "continuous"}
         self.vector_types = {"cls": "CLS token", "patch_mean": "mean over the patch tokens"}  # the vectors every item holds, with a description for titles
 
     def __len__(self):

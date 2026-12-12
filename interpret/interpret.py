@@ -41,6 +41,9 @@ from interpret.methods.sae.full_image_sae import FullImageSAE
 # Token groups every hook must provide; only these are validated and stored, any other group is ignored.
 REQUIRED_GROUPS = ("patch", "cls")
 
+# The type of every label of each dataset (metadata fields and the measures derived from the pixels), recorded on disk so nothing infers it from names.
+LABEL_TYPES = json.loads((Path(__file__).parent / "label_type.json").read_text())
+
 
 # Validates the hook contract in interpret/README.md; add new checks here and document them there.
 def assert_hook_interface(storage_dict, layer_names, batch_size, global_state):
@@ -74,8 +77,7 @@ def assert_hook_interface(storage_dict, layer_names, batch_size, global_state):
         assert tokens == global_state["tokens"], f"{where_layer} token counts {tokens} mismatch the first layer's {global_state['tokens']}."
 
 
-# Labels derived from the pixels of a batch of tiles (`rgb`: (B, 3, H, W) in [0, 1], before the normalization of the model input): one value per tile and measure. The extraction saves every measure raw and as quantile bins,
-# so the raw values serve as continuous labels and the bins as classification targets like the metadata fields.
+# Labels derived from the pixels of a batch of tiles (`rgb`: (B, 3, H, W) in [0, 1], before the normalization of the model input): one value per tile and measure. 
 def derive_labels(rgb):
     # compute the tissue fractions
     tissue = tissue_masks(rgb)  # (B, H, W) - the masks of the batch (the helper asserts that rgb is a batch of tiles in [0, 1])
@@ -106,12 +108,12 @@ def derive_labels(rgb):
 
 
 # Samples tiles (stratified, from the generators seeded in main()) and writes the extraction (layout in README.md): the labels (metadata fields, plus labels derived from the pixels during the pass), then one pass of the model over the tiles that collects the activations and the images.
-# info.json is written last, so it marks a complete run. `settings` determines the files (hashed in main, saved in info.json).
-def extract_activations(model, dataset, transform, settings, extract_cfg, activation_dir):
-    # Seeded subsample that keeps the proportions of the dataset's stratification dimension (a metadata field).
-    dimension = settings["stratify"]
+# info.json (settings and extraction details) is written last, so it marks a complete run.
+def extract_activations(model, dataset, transform, settings, name, label_types, extract_cfg, activation_dir):
+    # Seeded subsample that keeps the proportions of the stratification dimension (a metadata field).
+    dimension = extract_cfg["stratify"][name]
     values = [metadata[dimension] for _, metadata in dataset.records]
-    sampled_indices = resample(list(range(len(dataset))), n_samples=settings["num_samples"], replace=False, stratify=values)  # draws from numpy's generator, seeded in main()
+    sampled_indices = resample(list(range(len(dataset))), n_samples=extract_cfg["num_samples"], replace=False, stratify=values)  # draws from numpy's generator, seeded in main()
     subset = torch.utils.data.Subset(dataset, sampled_indices)
     # "fork" as in probe.py: Python 3.14 defaults to "forkserver", which pickles the dataset and the collate lambda to every worker.
     loader = torch.utils.data.DataLoader(
@@ -123,21 +125,12 @@ def extract_activations(model, dataset, transform, settings, extract_cfg, activa
     (activation_dir / "activations").mkdir(parents=True)
     (activation_dir / "precomputed").mkdir()
 
-    # LABELS: every metadata field as integers (its sorted unique values become 0, 1, 2, ...) plus the names to map them back. Row i is the i-th sampled tile, like in every other file.
-    sampled_metadata = [dataset.records[sampled_index][1] for sampled_index in sampled_indices]
-    labels = {}  # e.g. {"medical_center": tensor([0, 1, 1, 0, ...])} - each tensor holds one integer per datapoint (int representation of metadata strings)
-    label_names = {}  # e.g. {"medical_center": ["center_a", "center_b"]} - this maps the integers back to human readable strings
-    for field in sampled_metadata[0]:
-        label_names[field] = sorted({metadata[field] for metadata in sampled_metadata})
-        value_to_integer = {value: integer for integer, value in enumerate(label_names[field])}
-        labels[field] = torch.tensor([value_to_integer[metadata[field]] for metadata in sampled_metadata])
-
     storage_dict = {}
     layer_names = model.register_interpretability_hooks(storage_dict)
     # Keep every layer_stride-th layer, counting from the last one (so the last is always kept).
     kept_layer_names = []
     for steps_from_last, layer in enumerate(reversed(layer_names)):
-        if steps_from_last % settings["layer_stride"] == 0:
+        if steps_from_last % extract_cfg["layer_stride"] == 0:
             kept_layer_names.append(layer)
     kept_layer_names.reverse()  # back to forward-pass order
 
@@ -188,17 +181,39 @@ def extract_activations(model, dataset, transform, settings, extract_cfg, activa
             start += batch_size
     assert start == num_samples
 
-    # DERIVED LABELS: every measure from the pixels is saved raw (`{measure}_raw`, continuous) and cut into 4 quantile bins by rank (0 = lowest 25%) under its own name, like the metadata labels
-    for measure_name in derived_labels[0]:  # iterate over the different derived label types
-        # collect all labels of the type selected by the loop iteration 
-        values = torch.cat([derived[measure_name] for derived in derived_labels]).cpu()  # (N,) the tiles are on the GPU (the transform's last step), so the derived values are too - so we need to send them back to CPU
-        quartile_edges = torch.quantile(values, torch.tensor([0.25, 0.5, 0.75]))  # (3,) the values that split the tiles into four equally big groups
-        labels[f"{measure_name}_raw"] = values  # (N,) the raw measure, the continuous labels
-        labels[measure_name] = torch.bucketize(values, quartile_edges)  # (N,) 0 = lowest quarter, 3 = highest quarter
-        label_names[measure_name] = ["0-25%", "25-50%", "50-75%", "75-100%"]  # human readable version of the ints in labels
+    # LABELS: all of them in one block after the pass, since the pixel-derived labels only exist now; categorical labels map to integers, continuous ones are binned into quartiles
+    sampled_metadata = [dataset.records[sampled_index][1] for sampled_index in sampled_indices]  # row i is the i-th sampled tile, like in every other file
+    raw = {}
+    # fill raw with the dataset labels
+    for field in sampled_metadata[0]: 
+        raw[field] = [metadata[field] for metadata in sampled_metadata]
+    # fill raw with the image-derived labels
+    for measure_name in derived_labels[0]:
+        # cat joins the list of per-batch tensors into one tensor, we call tolist() so raw holds only lists (not a mix of lists and tensors)
+        raw[measure_name] = torch.cat([derived[measure_name] for derived in derived_labels]).cpu().tolist()  # the tiles are on the GPU, so the derived values are too
+    labels = {}  # e.g. {"medical_center": tensor([0, 2, 1, 0, ...]), "brightness": tensor([0.61, ...])} - one value per tile: an integer or a float
+    label_type = {}  # e.g. {"medical_center": "categorical", "brightness": "continuous", "brightness_bins": "categorical"} - read by the methods
+    label_names = {}  # e.g. {"medical_center": ["center_a", "center_b"]} - used for categorical fields; maps the integers back to human readable strings
+    for name, values in raw.items():
+        label_type[name] = label_types[name]
+        if label_type[name] == "categorical":
+            # map categorical values to integers and store the field
+            label_names[name] = sorted(set(values))
+            value_to_integer = {value: integer for integer, value in enumerate(label_names[name])}
+            labels[name] = torch.tensor([value_to_integer[value] for value in values])
+        else:
+            # store the continuous field
+            labels[name] = torch.as_tensor(values, dtype=torch.float32)  # (N,) the raw values
+            # bin the continuous field (results in a categorical field)
+            quartile_edges = torch.quantile(labels[name], torch.tensor([0.25, 0.5, 0.75]))  # (3,) the values that split the tiles into four equally big groups
+            binned_name = f"{name}_bins"
+            labels[binned_name] = torch.bucketize(labels[name], quartile_edges)  # (N,) 0 = lowest quarter, 3 = highest quarter
+            label_type[binned_name] = "categorical"
+            label_names[binned_name] = ["0-25%", "25-50%", "50-75%", "75-100%"]  # human readable version of the ints in the bins
     
     torch.save(labels, activation_dir / "labels.pt")
     (activation_dir / "label_names.json").write_text(json.dumps(label_names))
+    (activation_dir / "label_type.json").write_text(json.dumps(label_type))
 
     for layer, layer_tensors in tensors.items():
         torch.save(layer_tensors["patch_tokens"], activation_dir / "activations" / f"{layer}_patch_tokens.pt")
@@ -273,7 +288,7 @@ def run_pipeline(name, checkpoint_path, results_dir, activation_cache_dir, cfg, 
     print(f"Loaded checkpoint from {checkpoint_path}")
 
     # Extractions are cached in activation_cache_dir/data/<hash of settings> (layout in README.md; results go to results_dir); if a run died, info.json is
-    # missing and loading crashes below: delete that directory and rerun. Only the stratification dimension is hashed: the extraction stores every metadata field, so labels can change without re-extracting.
+    # missing and loading crashes below: delete that directory and rerun.
     settings = {
         "checkpoint_path": checkpoint_path, "checkpoint_step": checkpoint_step, "model_weights": icfg["model_weights"],
         "dataset": name, "dataset_root": str(dataset.root), "stratify": extract_cfg["stratify"][name],
@@ -287,7 +302,8 @@ def run_pipeline(name, checkpoint_path, results_dir, activation_cache_dir, cfg, 
         print(f"Reusing extraction in {data_dir}")
     else:
         print(f"Extracting features into {data_dir}...")
-        extract_activations(model, dataset, transform, settings, extract_cfg, data_dir)
+        label_types = LABEL_TYPES[name] | LABEL_TYPES["derived"]
+        extract_activations(model, dataset, transform, settings, name, label_types, extract_cfg, data_dir)
         (data_dir / "config.json").write_text(json.dumps(cfg, indent=2))  # the full config that produced these files (a reused extraction keeps its own)
 
     kept_layers = json.loads((data_dir / "info.json").read_text())["kept_layers"]  # in forward-pass order

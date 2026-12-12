@@ -143,8 +143,8 @@ interpret:
     leakage_group: slide_id  # metadata field whose values are never split across train and validation 
     folds: 2
     targets: # what the probe predicts, per dataset
-      pathorob_camelyon: [biological_class, medical_center, brightness, tissue_brightness, tissue_fraction, hematoxylin, eosin]
-      ucla_lung: [progression, brightness, tissue_brightness, tissue_fraction, hematoxylin, eosin]
+      pathorob_camelyon: [biological_class, medical_center, brightness_bins, tissue_brightness_bins, tissue_fraction_bins, hematoxylin_bins, eosin_bins]
+      ucla_lung: [progression, brightness_bins, tissue_brightness_bins, tissue_fraction_bins, hematoxylin_bins, eosin_bins]
   layer_inversion:
     decoders: [linear, transformer]
     transformer: # the blocks of the transformer decoder, with the encoder's block settings
@@ -174,8 +174,8 @@ interpret:
     num_tiles: 5000  # tiles evenly spaced through the extraction (a fixed stride, no randomness)
     perplexity: 10  # roughly the number of neighbours each point considers; the paper finds 5 to 50 robust
     labels: # the labels the plots are colored by, per dataset (categorical bins, not the raw values)
-      pathorob_camelyon: [biological_class, medical_center, slide_id, brightness, tissue_brightness, tissue_fraction, hematoxylin, eosin]
-      ucla_lung: [progression, slide_id, brightness, tissue_brightness, tissue_fraction, hematoxylin, eosin]
+      pathorob_camelyon: [biological_class, medical_center, slide_id, brightness_bins, tissue_brightness_bins, tissue_fraction_bins, hematoxylin_bins, eosin_bins]
+      ucla_lung: [progression, slide_id, brightness_bins, tissue_brightness_bins, tissue_fraction_bins, hematoxylin_bins, eosin_bins]
   attention_map:
     num_tiles: 20  # tiles evenly spaced through the dataset to evaluate attention patterns on
   full_image_sae:
@@ -198,4 +198,4 @@ interpret:
       ucla_lung: [brightness, tissue_brightness, tissue_fraction, hematoxylin, eosin]
     plot:
         num_examples: 16  # tiles in the example plot, shown in one row
-        num_labels: 10  # the top distinct labels of each example tile
+        num_latents: 5  # the top active latents of each example tile, each with all its labels

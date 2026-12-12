@@ -35,8 +35,7 @@ class FullImageSAE:
         # STEP 2: name the latents on the validation tiles, which the SAE was not fit on
         with torch.inference_mode():
             val_sae_embeddings = sae.encode(tiles[val_indices]).cpu()  # (N_val, dict_size)
-        raw_labels = [all_labels[f"{field}_raw"][val_indices] for field in self._cfg["labels"]]  # T many raw labels
-        targets = torch.stack(raw_labels, dim=1)  # (N_val, T)
+        targets = torch.stack([all_labels[field][val_indices] for field in self._cfg["labels"]], dim=1)  # (N_val, T)
         channel_labeling = label_concepts(val_sae_embeddings, targets, self._cfg["labels"])
 
         # STEP 3: example tiles evenly spaced over the validation tiles, taken from their SAE embeddings already computed in STEP 2
@@ -45,7 +44,7 @@ class FullImageSAE:
         example_sae_embeddings = val_sae_embeddings[example_positions]  # (num_examples, dict_size)
         examples = []
         for index, sae_embedding in zip(example_indices, example_sae_embeddings):
-            tile_labels = top_labels(sae_embedding, channel_labeling, self._cfg["plot"]["num_labels"])
+            tile_labels = top_labels(sae_embedding, channel_labeling, self._cfg["plot"]["num_latents"])
             examples.append({"image": activation_dataset[index]["image"], "labels": tile_labels})
 
         self.results = {"layer_name": layer_name, **channel_labeling, "examples": examples}
@@ -61,8 +60,11 @@ class FullImageSAE:
         for (image_axis, text_axis), example in zip(axes, self.results["examples"]):
             image_axis.imshow(example["image"].permute(1, 2, 0).numpy())  # (H, W, 3)
             image_axis.axis("off")
-            lines = [f"latent {entry['latent_index']} ({entry['activation']:.2f}): {entry['label']} (r={entry['correlation']:.2f})"
-                     for entry in example["labels"]]
+            lines = []
+            for entry in example["labels"]:
+                lines.append(f"latent {entry['latent_index']} ({entry['activation']:.2f})")
+                for label, correlation in entry["labels"]:
+                    lines.append(f"  {label}: r={correlation:.2f}")
             text_axis.text(0, 0.5, "\n".join(lines), va="center", fontsize=8)
             text_axis.axis("off")
         figure.suptitle(f"SAE on {layer_name}: example validation tiles with their top labels")
