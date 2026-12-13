@@ -217,7 +217,7 @@ interpret:
     perturbations: 
       methods: [blur, brightness]  
       strength_ranges:  # {type: [low, high]} of each type in perturbations
-          blur: [0.5, 8.0]  # Gaussian sigma in pixels, drawn uniformly; must be above 0
+          blur: [0.5, 16.0]  # Gaussian sigma in pixels, drawn uniformly; must be above 0
           brightness: [0.5, 1.5]  # multiplier on the pixels, drawn uniformly
     coverage:
         cap: 0.25  # highest intensity kept: mean absolute pixel difference in [0, 1]

@@ -69,11 +69,11 @@ class ConfidenceSAE:
                     kept_intensities.append(intensity)
                     kept_counts[perturbation_id][bucket] += 1
 
-            # progress report
+            # progress report: one row per type, one column per bucket, a blank line after the table
+            print("".ljust(12) + "".join(f"bucket {i}".rjust(10) for i in range(num_buckets)), flush=True)
             for name, counts in zip(self._cfg["perturbations"]["methods"], kept_counts):
-                fill_text = " ".join(f"{100 * count / bucket_target:4.0f}%" for count in counts)
-                print(f"{name}: {fill_text}", flush=True)
-                print()
+                print(name.ljust(12) + "".join(f"{100 * count / bucket_target:.0f}%".rjust(10) for count in counts), flush=True)
+            print()
             
             # stop once even the emptiest (type, bucket) has reached its target
             emptiest = min(min(counts) for counts in kept_counts)
