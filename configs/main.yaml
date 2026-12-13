@@ -124,7 +124,7 @@ interpret:
   model_weights: model_ema # checkpoint key: model_ema (teacher) or model (student)
   datasets: [pathorob_camelyon] # toggles: a dataset is analyzed only if listed
   extract:
-    num_samples: 5000 # stratified subsample of the dataset
+    num_samples: 10000 # stratified subsample of the dataset
     batch_size: 512
     num_workers: 2 # image decoding only
     layer_stride: 4 # every n-th layer, counted from the last
@@ -171,7 +171,7 @@ interpret:
     visible_probability: 0.5  # probability that a mask pixel is visible 
     uncertainty_threshold_scale: 1.0  # gamma of U-RELAX: the importance is kept where the uncertainty is below gamma times its median
   tsne:
-    num_tiles: 5000  # tiles evenly spaced through the extraction (a fixed stride, no randomness)
+    num_tiles: 1000  # tiles evenly spaced through the extraction (a fixed stride, no randomness)
     perplexity: 10  # roughly the number of neighbours each point considers; the paper finds 5 to 50 robust
     labels: # the labels the plots are colored by, per dataset (categorical bins, not the raw values)
       pathorob_camelyon: [biological_class, medical_center, slide_id, brightness_bins, tissue_brightness_bins, tissue_fraction_bins, hematoxylin_bins, eosin_bins]
@@ -205,7 +205,7 @@ interpret:
         expansion: 8  # dictionary size = expansion x C latents
     train:
         batch_size: 512
-        epochs: 2000
+        epochs: 1000
         num_folds: 5  # only one fold is used, so 5 folds = 20% validation
         l1_weight: 5.0e-3
         learning_rate: 1.0e-3

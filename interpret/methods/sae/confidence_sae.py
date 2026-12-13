@@ -5,6 +5,7 @@ import math
 import torch
 from pathlib import Path
 from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
 from torchvision.transforms import ColorJitter
 from torchvision.transforms.functional import gaussian_blur
 from interpret.data import DeviceLoader
@@ -209,6 +210,14 @@ class ConfidenceSAE:
         for i in range(len(types)):
             for j in range(len(found)):
                 axis.text(j, i, f"{matrix[i, j]:+.2f}", ha="center", va="center", fontsize=9)
+        # green border on each cell where the latent is in that type's top-k: a column with several borders is shared
+        for j, latent in enumerate(found):
+            for name in holders[latent]:
+                axis.add_patch(Rectangle((j - 0.5, types.index(name) - 0.5), 1, 1, fill=False, edgecolor="limegreen", linewidth=2.5))
+        # number of types each latent is top-k for, above the heatmap: green when shared
+        axis.text(-0.7, -0.9, "shared by", ha="right", va="center", fontsize=9, clip_on=False)
+        for j, latent in enumerate(found):
+            axis.text(j, -0.9, len(holders[latent]), ha="center", va="center", fontsize=9, color="limegreen" if len(holders[latent]) > 1 else "black", clip_on=False)
         figure.suptitle(f"{layer_name}: found latents and their correlation with each type's intensity")
         figures["found_latents"] = figure
 
