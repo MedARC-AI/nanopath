@@ -5,6 +5,7 @@ import math
 import torch
 from pathlib import Path
 from matplotlib.figure import Figure
+from torchvision.transforms import ColorJitter
 from torchvision.transforms.functional import gaussian_blur
 from interpret.data import DeviceLoader
 from interpret.methods.sae.sae_utils import label_concepts, train_sae
@@ -159,6 +160,10 @@ class ConfidenceSAE:
             perturbed = image * strength
         elif kind == "noise":
             perturbed = image + torch.randn_like(image) * strength  # strength is the noise standard deviation
+        elif kind == "saturation":
+            perturbed = ColorJitter(saturation=strength)(image)
+        elif kind == "hue":
+            perturbed = ColorJitter(hue=strength)(image)  # torchvision's hue limit is 0.5
 
         assert perturbed.shape == image.shape, f"{kind} changed the tile shape to {tuple(perturbed.shape)}"
 
@@ -173,33 +178,34 @@ class ConfidenceSAE:
         ranking = self.results["ranking"]
         figures = {}
 
-        # one histogram per type of every latent's signed correlation with intensity, the type's top latents as orange markers on the axis
-        figure = Figure(figsize=(7 * len(self._cfg["perturbations"]["methods"]), 5.5), constrained_layout=True)
-        axes = figure.subplots(1, len(self._cfg["perturbations"]["methods"]), squeeze=False)
-        for axis, name in zip(axes[0], self._cfg["perturbations"]["methods"]):
-            axis.hist(self.results["latent_correlations_by_type"][name].numpy(), bins=50, color="tab:blue", alpha=0.6)  # (dict_size,)
+        # one row per type: the histogram of every latent's signed correlation with intensity over a fixed [-1, 1] axis, the top latents as orange markers
+        types = self._cfg["perturbations"]["methods"]
+        figure = Figure(figsize=(8, 2.4 * len(types)), constrained_layout=True)
+        axes = figure.subplots(len(types), 1, sharex=True, squeeze=False)
+        for axis, name in zip(axes[:, 0], types):
+            axis.hist(self.results["latent_correlations_by_type"][name].numpy(), bins=50, range=(-1, 1), color="tab:blue", alpha=0.6)  # (dict_size,)
             top = ranking[name]["correlations"]
             axis.plot(top, [0] * len(top), "o", color="tab:orange", markersize=6, clip_on=False, label=f"top {len(top)} latents")
             axis.axvline(0, color="black", linewidth=0.8)
-            axis.set_title(name)
-            axis.set_xlabel("signed correlation with intensity")
-            axis.set_ylabel("number of latents")
+            axis.set_xlim(-1, 1)
+            axis.set_title(name, loc="left")
+            axis.set_ylabel("latents")
             axis.legend(frameon=False)
             axis.spines[["top", "right"]].set_visible(False)
+        axes[-1, 0].set_xlabel("signed correlation with intensity")
         figure.suptitle(f"{layer_name}: latents' correlation with perturbation intensity")
-        figures["correlations"] = figure
+        figures["debug_correlations"] = figure
 
-        # the found latents: one row per type, one column per specific or shared latent, each cell its signed correlation with that type's intensity
-        types = self._cfg["perturbations"]["methods"]
+        # the found latents: one row per type, one column per latent (specific ones first), each cell its signed correlation with that type's intensity
         holders = {**self.results["specific"], **self.results["shared"]}  # latent to the types it is top for
-        found = list(holders)
+        found = sorted(holders, key=lambda latent: len(holders[latent]))  # specific (one holder) before shared (several)
         matrix = torch.stack([self.results["latent_correlations_by_type"][name][found] for name in types], dim=0).numpy()  # (num_types, num_found)
-        col_labels = [f"latent {latent}\n({'specific' if len(holders[latent]) == 1 else 'shared'}: {', '.join(holders[latent])})" for latent in found]
-        figure = Figure(figsize=(0.9 * len(found) + 4, 0.9 * len(types) + 3), constrained_layout=True)
+        col_labels = [f"{latent}: {', '.join(holders[latent])}" for latent in found]
+        figure = Figure(figsize=(0.6 * len(found) + 3, 0.9 * len(types) + 3), constrained_layout=True)
         axis = figure.subplots()
         image = axis.imshow(matrix, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
         axis.set_yticks(range(len(types)), types)
-        axis.set_xticks(range(len(found)), col_labels, rotation=45, ha="left")
+        axis.set_xticks(range(len(found)), col_labels, rotation=90)
         for i in range(len(types)):
             for j in range(len(found)):
                 axis.text(j, i, f"{matrix[i, j]:+.2f}", ha="center", va="center", fontsize=9)

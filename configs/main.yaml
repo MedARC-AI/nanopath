@@ -124,7 +124,7 @@ interpret:
   model_weights: model_ema # checkpoint key: model_ema (teacher) or model (student)
   datasets: [pathorob_camelyon] # toggles: a dataset is analyzed only if listed
   extract:
-    num_samples: 2000 # stratified subsample of the dataset
+    num_samples: 5000 # stratified subsample of the dataset
     batch_size: 512
     num_workers: 2 # image decoding only
     layer_stride: 4 # every n-th layer, counted from the last
@@ -205,7 +205,7 @@ interpret:
         expansion: 8  # dictionary size = expansion x C latents
     train:
         batch_size: 512
-        epochs: 1000
+        epochs: 2000
         num_folds: 5  # only one fold is used, so 5 folds = 20% validation
         l1_weight: 5.0e-3
         learning_rate: 1.0e-3
@@ -215,11 +215,13 @@ interpret:
           pathorob_camelyon: biological_class
           ucla_lung: progression
     perturbations: 
-      methods: [blur, brightness, noise]  
+      methods: [blur, brightness, noise, saturation, hue]  
       strength_ranges:  # {type: [low, high]} of each type in perturbations
           blur: [0.5, 16.0]  # Gaussian sigma in pixels, drawn uniformly; must be above 0
           brightness: [0.5, 1.5]  # multiplier on the pixels, drawn uniformly
           noise: [0.0, 0.25]  # Gaussian noise standard deviation on the pixels, drawn uniformly
+          saturation: [0.0, 1.0]  # saturation factor
+          hue: [0.0, 0.5]  # hue shift as a fraction of the colour wheel, at most 0.5
     coverage:
         cap: 0.2  # highest intensity kept: mean absolute pixel difference in [0, 1]
         bucket_width: 0.04  # intensity buckets of this width over [0, cap]

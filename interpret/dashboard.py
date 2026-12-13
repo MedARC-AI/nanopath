@@ -44,8 +44,9 @@ summary:hover { opacity: .7; }
 .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; align-items: start; }
 .col { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
 pre { overflow-x: auto; }
-.layer-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.75rem; width: 100%; margin-bottom: 1.5rem; }
+.layer-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.75rem; width: 100%; margin-bottom: 2rem; }
 .panel { display: flex; flex-direction: column; gap: .3rem; min-width: 0; font-size: .85rem; }
+.panel b, .panel > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }  /* one line each, so every row has the same height and groups stay aligned */
 .layers { width: 100%; background-size: 100% 100%; }
 .layers img { display: block; width: 100%; image-rendering: pixelated; }
 .scale { display: inline-block; width: 6rem; height: .7rem; border-radius: 3px; }
