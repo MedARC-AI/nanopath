@@ -10,6 +10,10 @@ def strided_indices(total_count, sample_count):
     return list(range(0, sample_count * stride, stride))
 
 
+# Fixed colour limits of the RELAX maps: scores are cosines in [-1, 1], so importance is in [-1, 1] and uncertainty is non-negative. Fixed, not per image, so colours compare across images and runs.
+RELAX_COLOR_LIMITS = {"importance": (-1, 1), "uncertainty": (0, 1), "thresholded_importance": (-1, 1)}
+
+
 # The tissue mask of a batch of tiles with the repo's rule (tissue_mask in prepare.py, which takes one tile at a time). The rule thresholds the saturation of RGB values in [0, 1], so a batch that is normalized, in 0-255
 # or without the batch dimension would give a meaningless mask without any error: the preconditions are asserted here, every use of the tissue rule in the rig goes through this function.
 def tissue_masks(images):  # (B, 3, H, W) floats in [0, 1] -> (B, H, W) booleans

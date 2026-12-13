@@ -14,6 +14,8 @@ import torch
 from matplotlib import colormaps
 from PIL import Image
 
+from interpret.utils import RELAX_COLOR_LIMITS
+
 
 def encode_image_base64(image_or_bytes, format="PNG"):
     if isinstance(image_or_bytes, (bytes, bytearray)):
@@ -124,9 +126,8 @@ def relax_layers_html(relax_results, prefix="relax"):
             is_shown = np.ones_like(values, dtype=bool)  # (H, W), the pixels that are coloured
             if map_name == "thresholded_importance":
                 is_shown = values != 0  # the uncertain pixels (set to 0) are not coloured
-            low = values[is_shown].min()
-            high = values[is_shown].max()
-            scaled = (values - low) / (high - low)  # [0, 1] over the shown range of this map
+            low, high = RELAX_COLOR_LIMITS[map_name]  # the same fixed limits as the figures
+            scaled = (values - low) / (high - low)  # [0, 1] over the fixed limits
             rgba = colormap(scaled)  # (H, W, 4) in [0, 1]
             rgba[:, :, 3] = is_shown  # transparent where not shown
             layer_png = encode_image_base64(Image.fromarray((rgba * 255).round().astype(np.uint8)))
@@ -140,14 +141,15 @@ def relax_layers_html(relax_results, prefix="relax"):
 def attention_layers_html(attention_results, prefix="attention"):
     colormap = colormaps["Blues"]
     page_part = ""
+    all_attn = torch.cat([attention_results["tiles"][i]["attn"].flatten() for i in attention_results["tile_indices"]])
+    low, high = all_attn.min().item(), all_attn.max().item()  # one colour scale for all tiles of the run
     for tile_index in attention_results["tile_indices"]:
         tile = attention_results["tiles"][tile_index]
         image = tile["rgb"].permute(1, 2, 0).numpy()  # (H, W, 3) in [0, 1]
         image_jpeg = encode_image_base64(Image.fromarray((image * 255).round().astype(np.uint8)), format="JPEG")
         heads, num_patches = tile["attn"].shape
         grid = tile["attn"].reshape(heads, int(num_patches ** 0.5), -1).numpy()  # (heads, g, g)
-        low, high = grid.min(), grid.max()
-        normalized = (grid - low) / (high - low)  # [0, 1] shared by the heads of this tile
+        normalized = (grid - low) / (high - low)  # [0, 1] over the run's tiles
         layers = []
         for head, values in enumerate(normalized):
             layer_png = encode_image_base64(Image.fromarray((colormap(values) * 255).round().astype(np.uint8)))

@@ -190,9 +190,9 @@ class ConfidenceSAE:
 
         # one histogram per type of every latent's signed correlation with intensity, the type's top latents as orange markers on the axis
         figure = Figure(figsize=(5 * len(self._cfg["perturbations"]["methods"]), 3.5), constrained_layout=True)
-        axes = figure.subplots(1, len(self._cfg["perturbations"]["methods"]), squeeze=False)
+        axes = figure.subplots(1, len(self._cfg["perturbations"]["methods"]), squeeze=False, sharex=True, sharey=True)
         for axis, name in zip(axes[0], self._cfg["perturbations"]["methods"]):
-            axis.hist(self.results["latent_correlations_by_type"][name].numpy(), bins=50, color="tab:blue", alpha=0.6)  # (dict_size,)
+            axis.hist(self.results["latent_correlations_by_type"][name].numpy(), bins=50, range=(-1, 1), color="tab:blue", alpha=0.6)  # (dict_size,)
             top = ranking[name]["correlations"]
             axis.plot(top, [0] * len(top), "o", color="tab:orange", markersize=6, clip_on=False, label=f"top {len(top)} latents")
             axis.axvline(0, color="black", linewidth=0.8)
