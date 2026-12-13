@@ -220,7 +220,7 @@ interpret:
           blur: [0.5, 16.0]  # Gaussian sigma in pixels, drawn uniformly; must be above 0
           brightness: [0.5, 1.5]  # multiplier on the pixels, drawn uniformly
     coverage:
-        cap: 0.25  # highest intensity kept: mean absolute pixel difference in [0, 1]
-        bucket_width: 0.05  # intensity buckets of this width over [0, cap]
+        cap: 0.15  # highest intensity kept: mean absolute pixel difference in [0, 1]
+        bucket_width: 0.03  # intensity buckets of this width over [0, cap]
         fraction: 0.5  # each (type, bucket) target is fraction x validation tiles / buckets
     top_k: 10  # latents listed per group in the ranking
