@@ -205,7 +205,7 @@ interpret:
         expansion: 8  # dictionary size = expansion x C latents
     train:
         batch_size: 512
-        epochs: 100
+        epochs: 1000
         num_folds: 5  # only one fold is used, so 5 folds = 20% validation
         l1_weight: 5.0e-3
         learning_rate: 1.0e-3
@@ -215,12 +215,13 @@ interpret:
           pathorob_camelyon: biological_class
           ucla_lung: progression
     perturbations: 
-      methods: [blur, brightness]  
+      methods: [blur, brightness, noise]  
       strength_ranges:  # {type: [low, high]} of each type in perturbations
           blur: [0.5, 16.0]  # Gaussian sigma in pixels, drawn uniformly; must be above 0
           brightness: [0.5, 1.5]  # multiplier on the pixels, drawn uniformly
+          noise: [0.0, 0.25]  # Gaussian noise standard deviation on the pixels, drawn uniformly
     coverage:
-        cap: 0.15  # highest intensity kept: mean absolute pixel difference in [0, 1]
-        bucket_width: 0.03  # intensity buckets of this width over [0, cap]
+        cap: 0.2  # highest intensity kept: mean absolute pixel difference in [0, 1]
+        bucket_width: 0.04  # intensity buckets of this width over [0, cap]
         fraction: 0.5  # each (type, bucket) target is fraction x validation tiles / buckets
     top_k: 10  # latents listed per group in the ranking
