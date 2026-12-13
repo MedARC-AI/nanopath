@@ -122,7 +122,7 @@ interpret:
   activation_cache_dir: null  # required at invocation time; extracted activations are stored under data/<hash>
   results_dir: null  # required at invocation time; analysis results are stored here
   model_weights: model_ema # checkpoint key: model_ema (teacher) or model (student)
-  datasets: [ucla_lung] # toggles: a dataset is analyzed only if listed
+  datasets: [pathorob_camelyon] # toggles: a dataset is analyzed only if listed
   extract:
     num_samples: 2000 # stratified subsample of the dataset
     batch_size: 512
