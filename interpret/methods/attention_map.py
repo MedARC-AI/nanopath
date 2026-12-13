@@ -61,8 +61,6 @@ class AttentionMap:
             return {}
 
         figures = {}
-        all_attn = torch.cat([self.results["tiles"][idx]["attn"].flatten() for idx in self.results["tile_indices"]])
-        vmin, vmax = all_attn.min().item(), all_attn.max().item()  # one colour scale for all tiles of the run
         for idx in self.results["tile_indices"]:
             data = self.results["tiles"][idx]
             rgb = data["rgb"].cpu().permute(1, 2, 0).numpy()
@@ -78,7 +76,8 @@ class AttentionMap:
             axes[0].imshow(rgb)
             axes[0].set_title("Input")
 
-            # Attention map per head on the run's colour scale
+            # Attention map per head with shared color limits
+            vmin, vmax = attn_grid.min(), attn_grid.max()
             for h in range(heads):
                 im = axes[h + 1].imshow(attn_grid[h], cmap="Blues", vmin=vmin, vmax=vmax)
                 axes[h + 1].set_title(f"Head {h}")

@@ -8,7 +8,7 @@ from matplotlib.figure import Figure
 from torchvision import transforms
 from tqdm import tqdm
 
-from interpret.utils import RELAX_COLOR_LIMITS, strided_indices
+from interpret.utils import strided_indices
 
 
 class RELAX:
@@ -150,8 +150,7 @@ class RELAX:
                 if map_name == "thresholded_importance":
                     values = np.ma.masked_equal(values, 0.0)  # the uncertain pixels (set to 0) stay transparent
                 axis.imshow(image_channels_last)
-                low, high = RELAX_COLOR_LIMITS[map_name]
-                shown = axis.imshow(values, cmap="coolwarm", alpha=0.5, vmin=low, vmax=high)
+                shown = axis.imshow(values, cmap="coolwarm", alpha=0.5)
                 colorbar_axis = axis.inset_axes([1.03, 0.0, 0.05, 1.0])  # beside the panel, not taken out of it, so all four panels keep the same size
                 figure.colorbar(shown, cax=colorbar_axis)
                 axis.set_title(map_name.replace("_", " "))
