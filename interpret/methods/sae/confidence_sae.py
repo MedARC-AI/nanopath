@@ -214,10 +214,11 @@ class ConfidenceSAE:
         for j, latent in enumerate(found):
             for name in holders[latent]:
                 axis.add_patch(Rectangle((j - 0.5, types.index(name) - 0.5), 1, 1, fill=False, edgecolor="limegreen", linewidth=2.5))
-        # number of types each latent is top-k for, above the heatmap: green when shared
-        axis.text(-0.7, -0.9, "shared by", ha="right", va="center", fontsize=9, clip_on=False)
+        # number of types each latent is top-k for, below the rotated column labels (offset in points, since their length varies): green when shared
+        offset = 8 + 6 * max(len(label) for label in col_labels)
+        axis.annotate("shared by", xy=(-0.7, 0), xycoords=axis.get_xaxis_transform(), xytext=(0, -offset), textcoords="offset points", ha="right", va="top", fontsize=9, annotation_clip=False)
         for j, latent in enumerate(found):
-            axis.text(j, -0.9, len(holders[latent]), ha="center", va="center", fontsize=9, color="limegreen" if len(holders[latent]) > 1 else "black", clip_on=False)
+            axis.annotate(str(len(holders[latent])), xy=(j, 0), xycoords=axis.get_xaxis_transform(), xytext=(0, -offset), textcoords="offset points", ha="center", va="top", fontsize=9, color="limegreen" if len(holders[latent]) > 1 else "black", annotation_clip=False)
         figure.suptitle(f"{layer_name}: found latents and their correlation with each type's intensity")
         figures["found_latents"] = figure
 
