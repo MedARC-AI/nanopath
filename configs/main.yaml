@@ -220,7 +220,7 @@ interpret:
           blur: [0.5, 16.0]  # Gaussian sigma in pixels, drawn uniformly; must be above 0
           brightness: [0.5, 1.5]  # multiplier on the pixels, drawn uniformly
           noise: [0.0, 0.25]  # Gaussian noise standard deviation on the pixels, drawn uniformly
-          saturation: [0.0, 1.0]  # saturation factor
+          saturation: [0.0, 5.0]  # saturation factor
           hue: [0.0, 0.5]  # hue shift as a fraction of the colour wheel, at most 0.5
     coverage:
         cap: 0.2  # highest intensity kept: mean absolute pixel difference in [0, 1]
