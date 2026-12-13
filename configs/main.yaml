@@ -122,7 +122,7 @@ interpret:
   activation_cache_dir: null  # required at invocation time; extracted activations are stored under data/<hash>
   results_dir: null  # required at invocation time; analysis results are stored here
   model_weights: model_ema # checkpoint key: model_ema (teacher) or model (student)
-  datasets: [pathorob_camelyon] # toggles: a dataset is analyzed only if listed
+  datasets: [pathorob_camelyon, ucla_lung] # toggles: a dataset is analyzed only if listed
   extract:
     num_samples: 10000 # stratified subsample of the dataset
     batch_size: 512
@@ -131,13 +131,13 @@ interpret:
     stratify: # sampler field per dataset, shared by the cached methods
       pathorob_camelyon: biological_class
       ucla_lung: progression
-  methods: [linear_probe, relax, attention_map, confidence_sae]
+  methods: [confidence_sae]
   cka:
     max_samples: 10000 # random subset of the extracted examples (at most this many); the tables are n x n
   linear_probe:
     lrs: [1.0e-3] 
     weight_decays: [0.0]
-    epochs: 10 
+    epochs: 25 
     batch_size: 512
     num_workers: 8  # DataLoader worker processes that fetch the probe's batches in parallel
     leakage_group: slide_id  # metadata field whose values are never split across train and validation 
@@ -164,14 +164,14 @@ interpret:
       pathorob_camelyon: biological_class
       ucla_lung: progression
   relax:
-    num_masks: 500  # random masks per image (the paper picks 3000)
+    num_masks: 3000  # random masks per image (the paper picks 3000)
     mask_batch_size: 256
-    num_images: 5  # tiles evenly spaced through the dataset 
+    num_images: 20  # tiles evenly spaced through the dataset 
     grid_side_length: 7 # initial mask size (used for sampling)
     visible_probability: 0.5  # probability that a mask pixel is visible 
     uncertainty_threshold_scale: 1.0  # gamma of U-RELAX: the importance is kept where the uncertainty is below gamma times its median
   tsne:
-    num_tiles: 1000  # tiles evenly spaced through the extraction (a fixed stride, no randomness)
+    num_tiles: 5000  # tiles evenly spaced through the extraction (a fixed stride, no randomness)
     perplexity: 10  # roughly the number of neighbours each point considers; the paper finds 5 to 50 robust
     labels: # the labels the plots are colored by, per dataset (categorical bins, not the raw values)
       pathorob_camelyon: [biological_class, medical_center, slide_id, brightness_bins, tissue_brightness_bins, tissue_fraction_bins, hematoxylin_bins, eosin_bins]
