@@ -1,0 +1,208 @@
+# interpret/methods/sae/confidence_sae.py: discover SAE latents that have the potential to track model confidence.
+
+import itertools
+import math
+import torch
+from pathlib import Path
+from matplotlib.figure import Figure
+from torchvision.transforms.functional import gaussian_blur
+from interpret.data import DeviceLoader
+from interpret.methods.sae.sae_utils import label_concepts, train_sae
+
+
+class ConfidenceSAE:
+    def __init__(self, activation_datasets, model, device, data_cfg, seed, method_cfg, batch_size, dataset_name, results_dir, wandb_dir):
+        self._activation_datasets = activation_datasets  
+        self._model = model  
+        self._device = device
+        self._mean = torch.tensor(data_cfg["mean"]).reshape(3, 1, 1).to(device)
+        self._std = torch.tensor(data_cfg["std"]).reshape(3, 1, 1).to(device)
+        self._seed = seed  # only for the fold splitter (the seeding policy is in main() of interpret.py)
+        self._batch_size = batch_size  # batch size of the candidate loop and the forward pass
+        # this dataset's stratification field, picked from its per-dataset entry
+        sae_train_cfg = {**method_cfg["train"], "stratify": method_cfg["train"]["stratify"][dataset_name]}
+        self._cfg = {**method_cfg, "train": sae_train_cfg}
+        self._dataset_name = dataset_name  # for the W&B run
+        self._results_dir = Path(results_dir)  # this run's folder, where the SAE weights are saved
+        self._wandb_dir = Path(wandb_dir)  # the W&B files go under /data, not the repo (see AGENTS.md)
+        self.results = None  # set by run(), the results contract is in run_pipeline of interpret.py
+
+    def run(self):
+        layer_name = list(self._activation_datasets.keys())[self._cfg["layer"]]  # the kept layer, by index in forward order
+        activation_dataset = self._activation_datasets[layer_name]
+
+        # STEP 1: train the SAE on the training folds
+        tiles = activation_dataset.get_block("activations", "cls")  # (N, C) on the device
+        all_labels = activation_dataset.get_block("labels", to_device=False)  # {field: (N,)} on the CPU
+        run_name = f"confidence_sae-{self._dataset_name}-{layer_name}"
+        weights_path = self._results_dir / "confidence_sae_weights.pt"  # not sae_weights.pt, which full_image_sae writes here
+        sae, val_indices = train_sae(tiles, all_labels, self._cfg["train"], self._cfg["model"], self._seed, run_name, self._wandb_dir, weights_path)  # (n_val,) the validation tiles
+
+        # STEP 2: collect perturbed validation tiles until every (type, intensity bucket) holds its target count
+        coverage = self._cfg["coverage"]
+        num_buckets = round(coverage["cap"] / coverage["bucket_width"])  # buckets of bucket_width over [0, cap]
+        bucket_target = round(coverage["fraction"] * len(val_indices) / num_buckets)  # tiles per bucket, the same for every type
+        assert bucket_target > 0, f"bucket target is {bucket_target} tiles"
+        
+        strength_ranges = self._cfg["perturbations"]["strength_ranges"]  # {type name: [low, high]}
+
+        kept_counts = [[0] * num_buckets for _ in self._cfg["perturbations"]["methods"]]  # kept tiles per (perturbation_type, bucket)
+        kept_tiles, kept_perturbation_ids, kept_intensities = [], [], []  # one entry per kept tile, on the device until STEP 3
+        loader = DeviceLoader(activation_dataset, self._device, val_indices, self._batch_size, shuffle=True)
+        # the loader repeated forever (each pass is a new shuffle of the validation tiles)
+        batches = itertools.chain.from_iterable(itertools.repeat(loader))
+        for batch in batches:
+            images = batch["image"]  # (B, 3, H, W) rgb tiles in [0, 1]
+            # random perturbation type and a strength drawn uniformly from that type's range
+            perturbation_ids = torch.randint(len(self._cfg["perturbations"]["methods"]), (len(images),)).tolist()
+            unit_strengths = torch.rand(len(images)).tolist()  # in [0, 1), mapped onto each type's range below
+
+            for image, perturbation_id, unit_strength in zip(images, perturbation_ids, unit_strengths):
+                low, high = strength_ranges[self._cfg["perturbations"]["methods"][perturbation_id]]
+                strength = low + (high - low) * unit_strength
+                perturbed = self._perturb(image, self._cfg["perturbations"]["methods"][perturbation_id], strength)  # (3, H, W) in (-inf, inf), no assumed scale as we may implement a diverse set of perturbations
+                intensity = (perturbed - image).abs().mean().item()  # in [0, inf): some perturbations may leave the perturbed tile outside [0, 1] which can drive the intensity above [0, 1] (not below because we take absolute values)
+                bucket = self._get_bucket_index(intensity)
+                if intensity < coverage["cap"] and kept_counts[perturbation_id][bucket] < bucket_target:  # discard if intensity is above the cap or when bucket full
+                    kept_tiles.append(perturbed)  # (3, H, W) on the device
+                    kept_perturbation_ids.append(perturbation_id)
+                    kept_intensities.append(intensity)
+                    kept_counts[perturbation_id][bucket] += 1
+
+            # progress report
+            for name, counts in zip(self._cfg["perturbations"]["methods"], kept_counts):
+                fill_text = " ".join(f"{100 * count / bucket_target:4.0f}%" for count in counts)
+                print(f"{name}: {fill_text}", flush=True)
+                print()
+            
+            # stop once even the emptiest (type, bucket) has reached its target
+            emptiest = min(min(counts) for counts in kept_counts)
+            if emptiest >= bucket_target:  
+                break
+
+        # the first kept tile of each (type, bucket), for the debug plot
+        debug = [[None] * num_buckets for _ in self._cfg["perturbations"]["methods"]]
+        for tile, perturbation_id, intensity in zip(kept_tiles, kept_perturbation_ids, kept_intensities):
+            bucket = self._get_bucket_index(intensity)
+            if debug[perturbation_id][bucket] is None:
+                # perturbed range is unknown, so clamp to [0, 1]: strong perturbations visually saturate here
+                # instead of byte() wrapping out-of-range values, which is the honest display of a very strong perturbation
+                debug[perturbation_id][bucket] = {"tile": (tile.clamp(0, 1) * 255).byte().cpu(), "intensity": intensity}  # (3, H, W) uint8
+
+        # STEP 3: forward pass over the kept tiles, in batches of extract.batch_size
+        hook_storage = {}
+        self._model.register_interpretability_hooks(hook_storage)
+        kept_embeddings = []  # one (K, dict_size) CPU tensor per chunk, K = batch_size except the last chunk (the remainder)
+        for start in range(0, len(kept_tiles), self._batch_size):
+            perturbed_batch = torch.stack(kept_tiles[start:start + self._batch_size])  # (K, 3, H, W) the perturbed tiles
+            normalized = (perturbed_batch - self._mean) / self._std  # (K, 3, H, W) the model input
+            hook_storage.clear()  # the hooks hold this dict, so clear it in place
+            with torch.inference_mode():
+                self._model(normalized)
+                cls = hook_storage[layer_name]["cls"]  # (K, 1, C) the CLS group of the kept layer
+                assert cls.shape[1] == 1, f"'cls' has {cls.shape[1]} tokens at {layer_name}, expected 1"
+                cls = cls.squeeze(1)  # (K, C)
+                sae_codes = sae.encode(cls)  # (K, dict_size) on the device
+                kept_embeddings.append(sae_codes.cpu())
+
+        # STEP 4: for each group (each type and "all perturbations"), find the top_k latents most strongly correlated with intensity
+        sae_embeddings = torch.cat(kept_embeddings)  # (N, dict_size) on the CPU, cat list of per-batch tensors into one tensor
+        intensities = torch.tensor(kept_intensities)  # (N,)
+        perturbation_ids = torch.tensor(kept_perturbation_ids)  # (N,)
+        group_masks = {}  # group name maps to a (N,) boolean-mask over the kept tiles (was this tile perturbed with the selected perturbation)
+        for i, name in enumerate(self._cfg["perturbations"]["methods"]):
+            group_masks[name] = perturbation_ids == i
+        group_masks["all perturbations"] = torch.ones(len(perturbation_ids), dtype=torch.bool)
+        ranking, latent_correlations_by_type = {}, {}
+        for group_name, in_group in group_masks.items():
+            # slice out tile-embeddings and intesities that are in the current perturbation-group
+            sae_embeddings_in_group = sae_embeddings[in_group]
+            targets_in_group = intensities[in_group]  
+            # label_concepts needs a (n, T) targets matrix, T = number of labels; we have one label, so add a dummy dimension of size 1
+            targets_in_group = targets_in_group.unsqueeze(1)  # (n, 1)
+            concepts = label_concepts(sae_embeddings_in_group, targets_in_group, ["intensity"])
+            signed = concepts["correlations"][:, 0]  # label_concepts returns (dict_size, T) with T = 1 label in our context, so we index out the zero position
+            top_latent_indices = signed.abs().topk(self._cfg["top_k"]).indices  # (top_k,) latents with the largest absolute correlation with intensity
+            ranking[group_name] = {"latents": top_latent_indices.tolist(), "correlations": signed[top_latent_indices].tolist()}
+            
+            if group_name in self._cfg["perturbations"]["methods"]:  # do not store for "all perturbations" group
+                latent_correlations_by_type[group_name] = signed  # (dict_size,) remember every latent's correlation with intensity among this type's tiles, used in plot()
+
+        # STEP 5: partition the top latents into specific (in the top of exactly one perturbation type) and shared (in the top of two or more types)
+        holders = {}  # latent to the perturbation types whose top latents include it
+        for name in self._cfg["perturbations"]["methods"]:
+            for latent in ranking[name]["latents"]:
+                if latent not in holders:
+                    holders[latent] = []
+                holders[latent].append(name)
+        # now that we know what perturbation type each latent is top for, categorize the latents into specific and shared
+        specific = {}  # latent to its one perturbation type, in a list
+        shared = {}  # latent to the two or more perturbation types, in a list
+        for latent, names in holders.items():
+            if len(names) == 1:
+                specific[latent] = names
+            else:
+                shared[latent] = names
+
+        self.results = {"layer_name": layer_name, "ranking": ranking, "latent_correlations_by_type": latent_correlations_by_type, "specific": specific, "shared": shared, "debug": debug}
+
+    # perturbations that simulate loss of confidence in the prediction (if they occurred in real life a human practitioner should say "cant diagnose this with confidence")
+    def _perturb(self, image, kind, strength):
+        if kind == "blur":
+            # kernel_size is the width of the blur's square weight grid, in pixels:
+            # why 3 *:    ceil(3 * sigma) pixels from the center to the edge on one side, reaching 3 sigma (see https://en.wikipedia.org/wiki/68%E2%80%9395%E2%80%9399.7_rule)
+            # why 2 *:    the same ceil(3 * sigma) reach is mirrored on the other side of the center, so the pixels outside the center total 2 * ceil(3 * sigma)
+            # why + 1:    the center pixel itself, which is counted in the width, so the total width is 2 * ceil(3 * sigma) + 1 and the kernel has exactly one center pixel
+            kernel_size = 2 * math.ceil(3 * strength) + 1  
+            perturbed = gaussian_blur(image, [kernel_size] * 2, [strength] * 2)  # the same sigma on both axes
+        elif kind == "brightness":
+            perturbed = image * strength
+
+        assert perturbed.shape == image.shape, f"{kind} changed the tile shape to {tuple(perturbed.shape)}"
+
+        return perturbed
+
+    # bucket i covers [i * width, (i + 1) * width), e.g. 0.12 sits in bucket_index 2 (when using width 0.05)
+    def _get_bucket_index(self, intensity):
+        return math.floor(intensity / self._cfg["coverage"]["bucket_width"])
+
+    def plot(self):
+        layer_name = self.results["layer_name"]
+        ranking = self.results["ranking"]
+        figures = {}
+
+        # one row per group and one column per rank: the latent index and its signed correlation with intensity
+        num_ranks = len(ranking["all perturbations"]["latents"])
+        cells = [[f"{latent} ({corr:+.2f})" for latent, corr in zip(entry["latents"], entry["correlations"])] for entry in ranking.values()]
+        figure = Figure(figsize=(1.4 * num_ranks + 3, 0.5 * len(ranking) + 1.5))
+        axis = figure.subplots()
+        axis.axis("off")
+        axis.table(cellText=cells, rowLabels=list(ranking), loc="center", colLabels=[f"rank {i + 1}" for i in range(num_ranks)])
+        figure.suptitle(f"{layer_name}: top latents by |correlation| with intensity (latent, signed r)")
+        figures["ranking"] = figure
+
+        # one histogram per type of every latent's signed correlation with intensity, the type's top latents in red
+        figure = Figure(figsize=(4 * len(self._cfg["perturbations"]["methods"]), 3))
+        axes = figure.subplots(1, len(self._cfg["perturbations"]["methods"]), squeeze=False)
+        for axis, name in zip(axes[0], self._cfg["perturbations"]["methods"]):
+            axis.hist(self.results["latent_correlations_by_type"][name].numpy(), bins=50)  # (dict_size,)
+            for value in ranking[name]["correlations"]:
+                axis.axvline(value, color="red", linewidth=0.8)
+            axis.set_title(name)
+            axis.set_xlabel("signed correlation with intensity")
+        figure.suptitle(f"{layer_name}: latents' correlation with perturbation intensity")
+        figures["correlations"] = figure
+
+        # one perturbed validation tile per (type, bucket): rows are types, columns are intensity buckets
+        debug = self.results["debug"]
+        num_buckets = len(debug[0])
+        figure = Figure(figsize=(2.4 * num_buckets, 2.6 * len(self._cfg["perturbations"]["methods"])))
+        axes = figure.subplots(len(self._cfg["perturbations"]["methods"]), num_buckets, squeeze=False)
+        for row, name, entries in zip(axes, self._cfg["perturbations"]["methods"], debug):
+            for axis, entry in zip(row, entries):
+                axis.imshow(entry["tile"].permute(1, 2, 0).numpy())  # (H, W, 3)
+                axis.set_title(f"{name} {entry['intensity']:.3f}", fontsize=9)
+                axis.axis("off")
+        figure.suptitle(f"{layer_name}: perturbed validation tiles, one per intensity bucket")
+        figures["debug_perturbations"] = figure
+        return figures

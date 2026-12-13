@@ -108,7 +108,7 @@ def train_sae(tiles, all_labels, cfg, model_cfg, seed, run_name, wandb_dir, weig
 # CONCEPT LABELING
 # -------------------------------------------------------------------------------------------------
 
-# Offline, once per SAE: each latent's Pearson correlation with every label on the given tiles, and its labels ranked by absolute correlation.
+# once per SAE: each latent's Pearson correlation with every label on the given tiles, and its labels ranked by absolute correlation.
 def label_concepts(sae_embeddings, targets, labels):  # sae_embeddings: (N, dict_size) on the CPU, targets: (N, T) float on the CPU, labels: T names
     # STEP 1: Pearson correlation of every latent with every label, one scipy call per pair
     embeddings_np, targets_np = sae_embeddings.numpy(), targets.numpy()
@@ -129,8 +129,7 @@ def label_concepts(sae_embeddings, targets, labels):  # sae_embeddings: (N, dict
 
     return {"ranked_labels": ranked_labels, "correlations": correlations}
 
-
-# Online, per tile: the top num_latents latents that fire, each with all its labels as (label, signed correlation), strongest link first.
+# per tile: the top num_latents latents that fire, each with all its labels as (label, signed correlation), strongest link first.
 def top_labels(sae_embedding, naming, num_latents):
     values, latents = sae_embedding.topk(num_latents)  # (num_latents,) each
     active = []
@@ -138,3 +137,4 @@ def top_labels(sae_embedding, naming, num_latents):
         if value > 0:  # inactive latents are skipped
             active.append({"latent_index": latent_index, "activation": value, "labels": naming["ranked_labels"][latent_index]})
     return active
+

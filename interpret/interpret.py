@@ -32,6 +32,7 @@ from interpret.methods.relax import RELAX
 from interpret.methods.tsne import TSNEMaps
 from interpret.methods.attention_map import AttentionMap
 from interpret.methods.sae.full_image_sae import FullImageSAE
+from interpret.methods.sae.confidence_sae import ConfidenceSAE
 
 
 # -------------------------------------------------------------------------------------------------
@@ -338,6 +339,9 @@ def run_pipeline(name, checkpoint_path, results_dir, activation_cache_dir, cfg, 
         elif method_name == "full_image_sae":
             activation_datasets = {layer: ActivationDataset(data_dir, layer, device, image=True) for layer in kept_layers}  # the example tiles of the plot are read from the images
             method = FullImageSAE(activation_datasets, icfg["seed"], icfg[method_name], name, results_dir, cfg["project"]["wandb_dir"])
+        elif method_name == "confidence_sae":
+            activation_datasets = {layer: ActivationDataset(data_dir, layer, device, image=True) for layer in kept_layers}
+            method = ConfidenceSAE(activation_datasets, model, device, train_cfg["data"], icfg["seed"], icfg[method_name], extract_cfg["batch_size"], name, results_dir, cfg["project"]["wandb_dir"])
         else:
             raise KeyError(f"Unknown method '{method_name}'; add it to the method dispatch in run_pipeline of interpret/interpret.py")
         method.run()
@@ -358,12 +362,12 @@ def run_pipeline(name, checkpoint_path, results_dir, activation_cache_dir, cfg, 
     shutil.rmtree(data_dir)
 
 
-# Everything computes on ONE device (the GPU). main() picks it, moves the model and gives it to the activation datasets, which hold their tensors on it,
-# so the methods never move data between devices.
 # Methods too costly for the untrained baseline; they run on the trained model only.
-SKIPPED_ON_BASELINE = ["full_image_sae"]
+SKIPPED_ON_BASELINE = ["full_image_sae", "confidence_sae"]
 
 
+# Everything computes on ONE device (the GPU). main() picks it and moves the model to it; the activation datasets hold CPU tensors and move
+# the blocks and batches they serve to that device, so the methods never move data between devices.
 def main():
 
     # ---- SETUP ----
