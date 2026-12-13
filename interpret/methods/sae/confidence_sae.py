@@ -177,21 +177,50 @@ class ConfidenceSAE:
         figure = Figure(figsize=(1.4 * num_ranks + 3, 0.5 * len(ranking) + 1.5))
         axis = figure.subplots()
         axis.axis("off")
-        axis.table(cellText=cells, rowLabels=list(ranking), loc="center", colLabels=[f"rank {i + 1}" for i in range(num_ranks)])
+        table = axis.table(cellText=cells, rowLabels=list(ranking), loc="center", colLabels=[f"rank {i + 1}" for i in range(num_ranks)])
+        table.auto_set_font_size(False)
+        table.set_fontsize(11)
+        table.scale(1, 1.8)
+        for (row, col), cell in table.get_celld().items():
+            if row == 0 or col == -1:  # header row and row labels
+                cell.set_text_props(weight="bold")
+                cell.set_facecolor("#e8eef5")
         figure.suptitle(f"{layer_name}: top latents by |correlation| with intensity (latent, signed r)")
         figures["ranking"] = figure
 
-        # one histogram per type of every latent's signed correlation with intensity, the type's top latents in red
-        figure = Figure(figsize=(4 * len(self._cfg["perturbations"]["methods"]), 3))
+        # one histogram per type of every latent's signed correlation with intensity, the type's top latents as orange markers on the axis
+        figure = Figure(figsize=(5 * len(self._cfg["perturbations"]["methods"]), 3.5), constrained_layout=True)
         axes = figure.subplots(1, len(self._cfg["perturbations"]["methods"]), squeeze=False)
         for axis, name in zip(axes[0], self._cfg["perturbations"]["methods"]):
-            axis.hist(self.results["latent_correlations_by_type"][name].numpy(), bins=50)  # (dict_size,)
-            for value in ranking[name]["correlations"]:
-                axis.axvline(value, color="red", linewidth=0.8)
+            axis.hist(self.results["latent_correlations_by_type"][name].numpy(), bins=50, color="tab:blue", alpha=0.6)  # (dict_size,)
+            top = ranking[name]["correlations"]
+            axis.plot(top, [0] * len(top), "o", color="tab:orange", markersize=6, clip_on=False, label=f"top {len(top)} latents")
+            axis.axvline(0, color="black", linewidth=0.8)
             axis.set_title(name)
             axis.set_xlabel("signed correlation with intensity")
+            axis.set_ylabel("number of latents")
+            axis.legend(frameon=False)
+            axis.spines[["top", "right"]].set_visible(False)
         figure.suptitle(f"{layer_name}: latents' correlation with perturbation intensity")
         figures["correlations"] = figure
+
+        # the found latents: one row per specific or shared latent, one column per type, each cell its signed correlation with that type's intensity
+        types = self._cfg["perturbations"]["methods"]
+        holders = {**self.results["specific"], **self.results["shared"]}  # latent to the types it is top for
+        found = list(holders)
+        matrix = torch.stack([self.results["latent_correlations_by_type"][name][found] for name in types], dim=1).numpy()  # (num_found, num_types)
+        row_labels = [f"latent {latent}  ({'specific' if len(holders[latent]) == 1 else 'shared'}: {', '.join(holders[latent])})" for latent in found]
+        figure = Figure(figsize=(1.8 * len(types) + 5, 0.45 * len(found) + 1.8), constrained_layout=True)
+        axis = figure.subplots()
+        image = axis.imshow(matrix, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
+        axis.set_xticks(range(len(types)), types)
+        axis.set_yticks(range(len(found)), row_labels)
+        for i in range(len(found)):
+            for j in range(len(types)):
+                axis.text(j, i, f"{matrix[i, j]:+.2f}", ha="center", va="center", fontsize=9)
+        figure.colorbar(image, ax=axis, label="signed correlation with intensity")
+        figure.suptitle(f"{layer_name}: found latents and their correlation with each type's intensity")
+        figures["found_latents"] = figure
 
         # one perturbed validation tile per (type, bucket): rows are types, columns are intensity buckets
         debug = self.results["debug"]
