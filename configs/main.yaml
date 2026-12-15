@@ -226,7 +226,7 @@ interpret:
           shuffle_16: null
           shuffle_56: null
     coverage:
-        cap: 0.2  # highest intensity kept: mean absolute pixel difference in [0, 1]
-        bucket_width: 0.04  # intensity buckets of this width over [0, cap]
+        cap: 0.15  # highest intensity kept: mean absolute pixel difference in [0, 1]
+        bucket_width: 0.03  # intensity buckets of this width over [0, cap]
         fraction: 0.5  # each (type, bucket) target is fraction x validation tiles / buckets
     top_k: 5  # latents listed per group in the ranking
