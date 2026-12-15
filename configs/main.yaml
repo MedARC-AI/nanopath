@@ -215,15 +215,18 @@ interpret:
           pathorob_camelyon: biological_class
           ucla_lung: progression
     perturbations: 
-      methods: [blur, brightness, noise, saturation, hue]  
+      methods: [blur, brightness, noise, saturation, hue, shuffle_1, shuffle_16, shuffle_56]  # shuffle_<side> moves side x side blocks, side must divide 224
       strength_ranges:  # {type: [low, high]} of each type in perturbations
           blur: [0.5, 16.0]  # Gaussian sigma in pixels, drawn uniformly; must be above 0
           brightness: [0.5, 1.5]  # multiplier on the pixels, drawn uniformly
           noise: [0.0, 0.25]  # Gaussian noise standard deviation on the pixels, drawn uniformly
           saturation: [0.0, 5.0]  # saturation factor
           hue: [0.0, 0.5]  # hue shift as a fraction of the colour wheel, at most 0.5
+          shuffle_1: null  # no strength: each shuffle is one full random permutation of the blocks
+          shuffle_16: null
+          shuffle_56: null
     coverage:
         cap: 0.2  # highest intensity kept: mean absolute pixel difference in [0, 1]
         bucket_width: 0.04  # intensity buckets of this width over [0, cap]
         fraction: 0.5  # each (type, bucket) target is fraction x validation tiles / buckets
-    top_k: 10  # latents listed per group in the ranking
+    top_k: 5  # latents listed per group in the ranking

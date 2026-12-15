@@ -3,6 +3,7 @@
 import itertools
 import math
 import torch
+from einops import rearrange
 from pathlib import Path
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
@@ -60,8 +61,13 @@ class ConfidenceSAE:
             unit_strengths = torch.rand(len(images)).tolist()  # in [0, 1), mapped onto each type's range below
 
             for image, perturbation_id, unit_strength in zip(images, perturbation_ids, unit_strengths):
-                low, high = strength_ranges[self._cfg["perturbations"]["methods"][perturbation_id]]
-                strength = low + (high - low) * unit_strength
+                name = self._cfg["perturbations"]["methods"][perturbation_id]
+                strength_range = strength_ranges[name]
+                if strength_range is None:
+                    strength = None  # types with no strength, like the shuffles
+                else:
+                    low, high = strength_range
+                    strength = low + (high - low) * unit_strength
                 perturbed = self._perturb(image, self._cfg["perturbations"]["methods"][perturbation_id], strength)  # (3, H, W) in (-inf, inf), no assumed scale as we may implement a diverse set of perturbations
                 intensity = (perturbed - image).abs().mean().item()  # in [0, inf): some perturbations may leave the perturbed tile outside [0, 1] which can drive the intensity above [0, 1] (not below because we take absolute values)
                 bucket = self._get_bucket_index(intensity)
@@ -148,6 +154,35 @@ class ConfidenceSAE:
 
         self.results = {"layer_name": layer_name, "ranking": ranking, "latent_correlations_by_type": latent_correlations_by_type, "specific": specific, "shared": shared, "debug": debug}
 
+    # chops a (3, H, W) image into (3, N, side, side) blocks, row-major over the block grid
+    def _to_blocks(self, image, side):
+        # left of the arrow: we chop the original H and W, each into a grid of blocks times the size inside a block
+        # H becomes (block_row, h): block_row counts blocks down the image, h is the row inside a block, with H = block_row * side
+        # W becomes (block_col, w): block_col counts blocks across the image, w is the column inside a block, with W = block_col * side
+        # this chop is well defined because every H index has exactly one (block_row, h) pair and every pair is exactly one H index, same for W
+        # no bytes move here: the memory is still the same row-major line, we only add new index dimensions to read it with
+        # the indices now have different jobs: block_row and block_col pick the block, h and w pick the position inside it
+        # 
+        # right of the arrow: we reorder the indices so block_row and block_col sit next to each other, then merge them into one N index
+        # permute only swaps which index is outer and which is inner, which again only changes the metadata (strides), no bytes move
+        # the merge is the one step that rewrites memory: blocks are no longer contiguous in the original row-major line, so reshape copies them
+        # after that copy each block is laid out contiguously, one block after another, so the result is (3, N, side, side)
+        # the reordering is well defined because it is a bijection: the same N index always means the same (block_row, block_col) pair
+        # 
+        # each parenthesis can only infer one dimension, so we give h and w; a bare name like c is read straight from the input shape
+        return rearrange(image, "c (block_row h) (block_col w) -> c (block_row block_col) h w", h=side, w=side)  # (3, N, side, side)
+
+    # inverse of _to_blocks: reassembles (3, N, side, side) blocks into an image of the given shape
+    def _from_blocks(self, blocks, shape, side):
+        blocks_per_col = int(shape[-2] / side)
+        blocks_per_row = int(shape[-1] / side)
+        return rearrange(blocks, "c (block_row block_col) h w -> c (block_row h) (block_col w)", block_row=blocks_per_col, block_col=blocks_per_row)  # (3, H, W)
+
+    # one random permutation of all blocks, the same for every channel
+    def _shuffle(self, blocks):
+        n = blocks.shape[1]
+        return blocks[:, torch.randperm(n), :, :]
+
     # perturbations that simulate loss of confidence in the prediction (if they occurred in real life a human practitioner should say "cant diagnose this with confidence")
     def _perturb(self, image, kind, strength):
         if kind == "blur":
@@ -165,6 +200,13 @@ class ConfidenceSAE:
             perturbed = ColorJitter(saturation=strength)(image)
         elif kind == "hue":
             perturbed = ColorJitter(hue=strength)(image)  # torchvision's hue limit is 0.5
+        elif kind.startswith("shuffle_"):
+            # kind is shuffle_<side>: blocks of side x side pixels (shuffle_1 is pixels)
+            side = int(kind.split("_")[1])
+            assert image.shape[-2] % side == 0 and image.shape[-1] % side == 0, f"{kind} needs side to divide H and W evenly"
+            blocks = self._to_blocks(image, side)  # (3, N, side, side)
+            shuffled = self._shuffle(blocks)  # (3, N, side, side)
+            perturbed = self._from_blocks(shuffled, image.shape, side)  # (3, H, W)
 
         assert perturbed.shape == image.shape, f"{kind} changed the tile shape to {tuple(perturbed.shape)}"
 
