@@ -215,7 +215,7 @@ interpret:
           pathorob_camelyon: biological_class
           ucla_lung: progression
     perturbations: 
-      methods: [blur, brightness, noise, saturation, hue, shuffle_1, shuffle_16, shuffle_56, mixed_shuffle_1, mixed_shuffle_16, mixed_shuffle_56]  # shuffle_<side> moves side x side blocks, side must divide 224; mix_<side> mixes with another class
+      methods: [blur, brightness, noise, saturation, hue, shuffle_1, shuffle_16, shuffle_56, mixedshuffle_1, mixedshuffle_16, mixedshuffle_56]  # shuffle_<side> moves side x side blocks, side must divide 224; mix_<side> mixes with another class
       strength_ranges:  # {type: [low, high]} of each type in perturbations
           blur: [0.5, 32.0]  # Gaussian sigma in pixels, drawn uniformly; must be above 0
           brightness: [0.2, 2.0]  # multiplier on the pixels, drawn uniformly
@@ -225,9 +225,9 @@ interpret:
           shuffle_1: [0.0, 1.0]  # fraction of the blocks that move, drawn uniformly
           shuffle_16: [0.0, 1.0]
           shuffle_56: [0.0, 1.0]
-          mixed_shuffle_1: [0.0, 1.0]  # fraction of the blocks that move after mixing, drawn uniformly
-          mixed_shuffle_16: [0.0, 1.0]
-          mixed_shuffle_56: [0.0, 1.0]
+          mixedshuffle_1: [0.0, 1.0]  # fraction of the blocks that move after mixing, drawn uniformly
+          mixedshuffle_16: [0.0, 1.0]
+          mixedshuffle_56: [0.0, 1.0]
     coverage:
         cap: 0.3  # highest intensity kept: mean absolute pixel difference in [0, 1]
         bucket_width: 0.05  # intensity buckets of this width over [0, cap]
