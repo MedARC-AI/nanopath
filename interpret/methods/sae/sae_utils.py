@@ -79,7 +79,7 @@ def train_sae(tiles, all_labels, cfg, model_cfg, seed, run_name, wandb_dir, weig
     # the tiles are one (N, C) block already on the device, so batches are plain indexing instead of a DeviceLoader
     for epoch in tqdm(range(cfg["epochs"]), desc="SAE epochs"):
         shuffled_indices = train_indices[torch.randperm(len(train_indices))]  # (N_train,)
-        for start in tqdm(range(0, len(shuffled_indices), batch_size), desc="Batches", leave=False):  # leave=False replaces tqdm bar after each epoch
+        for start in range(0, len(shuffled_indices), batch_size):  # plain loop: a nested tqdm bar writes a new log line per update
             batch = tiles[shuffled_indices[start:start + batch_size]]  # (batch_size, in_channels)
             loss, _, _, _ = sae.losses(batch)  # the paper's loss, one gradient step per batch [paper]
             optimizer.zero_grad()

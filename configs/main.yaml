@@ -234,4 +234,5 @@ interpret:
         cap: 0.25  # highest intensity kept: mean absolute pixel difference in [0, 1]
         bucket_width: 0.05  # intensity buckets of this width over [0, cap]
         fraction: 0.5  # fraction of validation set to use for each perturbation type
+        max_tries: 100000  # candidates drawn across all passes before stopping, even with buckets unfilled
     top_k: 10  # latents listed per group in the ranking
