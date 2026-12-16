@@ -389,7 +389,7 @@ class _SegBlock(nn.Module):
         b, n, c = x.shape
         qkv = self.qkv(self.norm1(x)).reshape(b, n, 3, self.heads, c // self.heads).permute(2, 0, 3, 1, 4)
         # Flash SDPA backward is numerically non-reproducible enough for the
-        # fixed 21-epoch head to cross decision boundaries. The decoder is
+        # fixed-schedule head to cross decision boundaries. The decoder is
         # small, so use the deterministic math kernel here while the frozen
         # encoder retains its fast fused attention path.
         with sdpa_kernel(SDPBackend.MATH):
@@ -416,8 +416,12 @@ def _init_seg_weights(m):
 class MaskTransformer(nn.Module):
     def __init__(self, n_cls, d_encoder, n_layers=2, n_heads=8, d_model=768, d_ff=3072):
         super().__init__()
-        self.d_encoder, self.n_layers, self.n_cls = d_encoder, n_layers, n_cls
-        self.d_model, self.d_ff, self.scale = d_model, d_ff, d_model ** -0.5
+        self.d_encoder = d_encoder
+        self.n_layers = n_layers
+        self.n_cls = n_cls
+        self.d_model = d_model
+        self.d_ff = d_ff
+        self.scale = d_model ** -0.5
         self.blocks = nn.ModuleList(_SegBlock(d_model, n_heads, d_ff) for _ in range(n_layers))
         self.cls_emb = nn.Parameter(torch.randn(1, n_cls, d_model))
         self.proj_dec = nn.Linear(d_encoder, d_model)
@@ -467,8 +471,8 @@ def embed_segmentation_dataset(model, mean, std, dataset, split, device, transfo
     return torch.cat(feats), torch.cat(labels)
 
 
-# Train MaskTransformer for a fixed task schedule with warmup + cosine decay, then score the
-# complete validation split once with global foreground macro-Dice/Jaccard (excluding class 0).
+# Train MaskTransformer for a fixed step budget with warmup + cosine decay, then score the
+# complete validation split once with global sqrt-support-weighted foreground F1/Jaccard.
 def inline_segmentation_f1(model, mean, std, dataset, device, transform):
     started_at = time.monotonic()
     train_feats, train_labels = embed_segmentation_dataset(model, mean, std, dataset, "train", device, transform)
@@ -504,10 +508,7 @@ def inline_segmentation_f1(model, mean, std, dataset, device, transform):
     step = 0
     for _ in range(epochs):
         head.train()
-        # Match THUNDER's cached loader RNG stream for deterministic epoch shuffling.
-        torch.empty((), dtype=torch.int64).random_()
-        shuffle_seed = int(torch.empty((), dtype=torch.int64).random_().item())
-        order = torch.randperm(len(train_feats), generator=torch.Generator().manual_seed(shuffle_seed))
+        order = torch.randperm(len(train_feats))
         for start in range(0, len(order), SEGMENTATION_BATCH_SIZE):
             step += 1
             mult = step / warmup_steps if step <= warmup_steps else 0.5 * (1.0 + math.cos(math.pi * (step - warmup_steps) / max(1, total_steps - warmup_steps)))
@@ -522,7 +523,6 @@ def inline_segmentation_f1(model, mean, std, dataset, device, transform):
             loss.backward()
             torch.nn.utils.clip_grad_norm_(head.parameters(), 1.0)
             optimizer.step()
-        torch.empty((), dtype=torch.int64).random_()
 
     # Accumulate TP, FP, FN globally per foreground class (c >= 1) before dividing once.
     tp = torch.zeros(n_cls - 1, dtype=torch.int64, device=device)
@@ -532,7 +532,7 @@ def inline_segmentation_f1(model, mean, std, dataset, device, transform):
     with torch.no_grad():
         for start in range(0, len(val_feats), SEGMENTATION_BATCH_SIZE):
             labels = val_labels[start:start + SEGMENTATION_BATCH_SIZE].to(device=device, dtype=torch.long)
-            batch_feats = val_feats[start:start + SEGMENTATION_BATCH_SIZE].float() if features_on_gpu else val_feats[start:start + SEGMENTATION_BATCH_SIZE].to(device).float()
+            batch_feats = val_feats[start:start + SEGMENTATION_BATCH_SIZE].to(device).float()
             pred = F.interpolate(decoder(batch_feats), labels.shape[-2:], mode="bilinear").argmax(1)
             valid = labels != -1
             for class_id in range(1, n_cls):

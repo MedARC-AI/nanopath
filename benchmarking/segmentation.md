@@ -44,9 +44,9 @@ whose segmentation probe consumes the same final-layer spatial tokens.
 
 Patch tokens are cached in `fp16` (kept on GPU whenever free VRAM leaves at
 least 4 GiB of decoder headroom and streamed from CPU otherwise) and cast to
-`fp32` per decoder batch, avoiding per-token
-`int8` quantization error from outlier channels. Labels are kept at source
-resolution and invalid label values are masked.
+`fp32` per decoder batch, avoiding per-token `int8` quantization error from
+outlier channels. Labels are kept at source resolution and invalid label values
+are masked.
 
 ## Decoder and training
 
@@ -69,8 +69,8 @@ per-dataset epoch tuning:
 | SegPath lymphocytes | 8 | 2,616 | 1e-3 | 1e-2 | 2 |
 
 Batch size is 64, optimized with `AdamW` (decoupled weight decay `1e-2`; no
-decay on 1D params or `cls_emb`), a `10%` linear step warmup followed by cosine
-decay to `0`, and gradient clipping at `1.0`. The objective is masked
+decay on scalar/1D params or `cls_emb`), a `10%` linear step warmup followed by
+cosine decay to `0`, and gradient clipping at `1.0`. The objective is masked
 cross-entropy plus batch-level foreground Soft-Dice (`c >= 1`) averaged over
 classes present in the batch, preventing both all-background gradient death on
 sparse foreground tasks and absent-class suppression on rare classes.
