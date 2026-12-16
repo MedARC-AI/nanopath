@@ -64,12 +64,8 @@ class ConfidenceSAE:
 
             for image, perturbation_id, unit_strength in zip(images, perturbation_ids, unit_strengths):
                 name = self._cfg["perturbations"]["methods"][perturbation_id]
-                strength_range = strength_ranges[name]
-                if strength_range is None:
-                    strength = None  # types with no strength, like the shuffles
-                else:
-                    low, high = strength_range
-                    strength = low + (high - low) * unit_strength
+                low, high = strength_ranges[name]  # this type's range from the config
+                strength = low + (high - low) * unit_strength  # unit draw mapped onto that range
                 perturbed = self._perturb(image, self._cfg["perturbations"]["methods"][perturbation_id], strength)  # (3, H, W) in (-inf, inf), no assumed scale as we may implement a diverse set of perturbations
                 intensity = (perturbed - image).abs().mean().item()  # in [0, inf): some perturbations may leave the perturbed tile outside [0, 1] which can drive the intensity above [0, 1] (not below because we take absolute values)
                 bucket = self._get_bucket_index(intensity)
@@ -180,10 +176,16 @@ class ConfidenceSAE:
         blocks_per_row = int(shape[-1] / side)
         return rearrange(blocks, "c (block_row block_col) h w -> c (block_row h) (block_col w)", block_row=blocks_per_col, block_col=blocks_per_row)  # (3, H, W)
 
-    # one random permutation of all blocks, the same for every channel
-    def _shuffle(self, blocks):
+    # moves a fraction of the blocks, the same ones in every channel
+    def _shuffle(self, blocks, fraction):
+        blocks = blocks.clone()  # for shuffle_1 the blocks are a view of the image, so write to a copy
         n = blocks.shape[1]
-        return blocks[:, torch.randperm(n), :, :]
+        count = round(fraction * n)  # how many blocks move
+        image_moving_slots = torch.randperm(n)[:count]  # slots (in the image) of the blocks that will move
+        moving_blocks = blocks[:, image_moving_slots, :, :]  # grab the blocks that will be moving
+        shuffled = moving_blocks[:, torch.randperm(count), :, :]  # shuffle the moving blocks among themselves
+        blocks[:, image_moving_slots, :, :] = shuffled  # put them back into their slots in the image
+        return blocks
 
     # perturbations that simulate loss of confidence in the prediction (if they occurred in real life a human practitioner should say "cant diagnose this with confidence")
     def _perturb(self, image, kind, strength):
@@ -207,7 +209,7 @@ class ConfidenceSAE:
             side = int(kind.split("_")[1])
             assert image.shape[-2] % side == 0 and image.shape[-1] % side == 0, f"{kind} needs side to divide H and W evenly"
             blocks = self._to_blocks(image, side)  # (3, N, side, side)
-            shuffled = self._shuffle(blocks)  # (3, N, side, side)
+            shuffled = self._shuffle(blocks, strength)  # (3, N, side, side)
             perturbed = self._from_blocks(shuffled, image.shape, side)  # (3, H, W)
 
         assert perturbed.shape == image.shape, f"{kind} changed the tile shape to {tuple(perturbed.shape)}"
