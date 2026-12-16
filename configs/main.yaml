@@ -124,7 +124,7 @@ interpret:
   model_weights: model_ema # checkpoint key: model_ema (teacher) or model (student)
   datasets: [pathorob_camelyon, ucla_lung] # toggles: a dataset is analyzed only if listed
   extract:
-    num_samples: 100 # stratified subsample of the dataset (smoke: raise back to 20000)
+    num_samples: 20000 # stratified subsample of the dataset (smoke: set to 100)
     batch_size: 512
     num_workers: 2 # image decoding only
     layer_stride: 4 # every n-th layer, counted from the last
