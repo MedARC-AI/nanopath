@@ -296,7 +296,7 @@ class ConfidenceSAE:
         types = self._cfg["perturbations"]["methods"]
         figure = Figure(figsize=(2.4 * num_buckets + 6, 2.6 * len(types)))
         # the last three columns are a narrow spacer, then the scatters of the top and K-th latents
-        axes = figure.subplots(len(types), num_buckets + 3, squeeze=False, gridspec_kw={"width_ratios": [1] * num_buckets + [0.3, 2, 2], "wspace": 0.6})
+        axes = figure.subplots(len(types), num_buckets + 3, squeeze=False, gridspec_kw={"width_ratios": [1] * num_buckets + [0.3, 1, 1]})
         for row, name, entries in zip(axes, types, debug):
             for axis, entry in zip(row, entries):
                 if entry is None:  # bucket left empty by the try limit
@@ -316,10 +316,7 @@ class ConfidenceSAE:
                 axis.scatter(x, y, s=4, color="tab:blue", alpha=0.4)
                 slope, intercept = np.polyfit(x, y, 1)  # least-squares line through the tiles
                 axis.plot([x.min(), x.max()], [slope * x.min() + intercept, slope * x.max() + intercept], color="tab:orange")
-                axis.text(0.97, 0.05, f"r {r:+.2f}", transform=axis.transAxes, ha="right", fontsize=9)
-                axis.set_title(f"{title}: latent {latent}", fontsize=9)
-                axis.set_xlabel("intensity", fontsize=8)
-                axis.set_ylabel("activation", fontsize=8)
+                axis.text(0.03, 0.97, f"{title}: latent {latent}\nr {r:+.2f}", transform=axis.transAxes, va="top", fontsize=8)  # label inside the axes so it cannot spill into neighbours
         figure.suptitle(f"{layer_name}: perturbed validation tiles, one per intensity bucket, and scatters of the top and K-th latents")
         figures["debug_perturbations"] = figure
         return figures
