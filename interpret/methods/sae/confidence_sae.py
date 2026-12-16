@@ -286,12 +286,14 @@ class ConfidenceSAE:
         figure.suptitle(f"{layer_name}: found latents and their correlation with each type's intensity")
         figures["found_latents"] = figure
 
-        # one perturbed validation tile per (type, bucket): rows are types, columns are intensity buckets
+        # one perturbed validation tile per (type, bucket): rows are types, columns are intensity buckets, then the type's top and K-th correlations
         debug = self.results["debug"]
         num_buckets = len(debug[0])
-        figure = Figure(figsize=(2.4 * num_buckets, 2.6 * len(self._cfg["perturbations"]["methods"])))
-        axes = figure.subplots(len(self._cfg["perturbations"]["methods"]), num_buckets, squeeze=False)
-        for row, name, entries in zip(axes, self._cfg["perturbations"]["methods"], debug):
+        types = self._cfg["perturbations"]["methods"]
+        figure = Figure(figsize=(2.4 * num_buckets + 3, 2.6 * len(types)))
+        # the last two columns are a narrow spacer and the correlation bars
+        axes = figure.subplots(len(types), num_buckets + 2, squeeze=False, gridspec_kw={"width_ratios": [1] * num_buckets + [0.3, 2]})
+        for row, name, entries in zip(axes, types, debug):
             for axis, entry in zip(row, entries):
                 if entry is None:  # bucket left empty by the time limit
                     axis.axis("off")
@@ -299,6 +301,14 @@ class ConfidenceSAE:
                 axis.imshow(entry["tile"].permute(1, 2, 0).numpy())  # (H, W, 3)
                 axis.set_title(f"{name} {entry['intensity']:.3f}", fontsize=9)
                 axis.axis("off")
-        figure.suptitle(f"{layer_name}: perturbed validation tiles, one per intensity bucket")
+            row[-2].axis("off")
+            # the ranking is sorted by absolute correlation, so the last entry is the K-th latent
+            top = ranking[name]["correlations"]
+            bars = row[-1].barh(["top 1", f"top {self._cfg['top_k']}"], [top[0], top[-1]], color="tab:blue")
+            row[-1].bar_label(bars, fmt="%+.2f")
+            row[-1].set_xlim(-1, 1)
+            row[-1].axvline(0, color="black", linewidth=0.8)
+            row[-1].set_title("correlation with intensity", fontsize=9)
+        figure.suptitle(f"{layer_name}: perturbed validation tiles, one per intensity bucket, and the top and K-th latent correlations")
         figures["debug_perturbations"] = figure
         return figures
