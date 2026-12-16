@@ -2,6 +2,7 @@
 
 import itertools
 import math
+import time
 import torch
 from einops import rearrange
 from pathlib import Path
@@ -41,7 +42,7 @@ class ConfidenceSAE:
         weights_path = self._results_dir / "confidence_sae_weights.pt"  # not sae_weights.pt, which full_image_sae writes here
         sae, val_indices = train_sae(tiles, all_labels, self._cfg["train"], self._cfg["model"], self._seed, run_name, self._wandb_dir, weights_path)  # (n_val,) the validation tiles
 
-        # STEP 2: collect perturbed validation tiles until every (type, intensity bucket) holds its target count
+        # STEP 2: collect perturbed validation tiles until every (type, intensity bucket) holds its target count or the time limit passes
         coverage = self._cfg["coverage"]
         num_buckets = round(coverage["cap"] / coverage["bucket_width"])  # buckets of bucket_width over [0, cap]
         bucket_target = round(coverage["fraction"] * len(val_indices) / num_buckets)  # tiles per bucket, the same for every type
@@ -54,6 +55,7 @@ class ConfidenceSAE:
         loader = DeviceLoader(activation_dataset, self._device, val_indices, self._batch_size, shuffle=True)
         # the loader repeated forever (each pass is a new shuffle of the validation tiles)
         batches = itertools.chain.from_iterable(itertools.repeat(loader))
+        start = time.time()
         for batch in batches:
             images = batch["image"]  # (B, 3, H, W) rgb tiles in [0, 1]
             # random perturbation type and a strength drawn uniformly from that type's range
@@ -83,9 +85,9 @@ class ConfidenceSAE:
                 print(name.ljust(12) + "".join(f"{100 * count / bucket_target:.0f}%".rjust(10) for count in counts), flush=True)
             print()
             
-            # stop once even the emptiest (type, bucket) has reached its target
+            # stop once even the emptiest (type, bucket) has reached its target, or after five minutes since an unreachable bucket never fills
             emptiest = min(min(counts) for counts in kept_counts)
-            if emptiest >= bucket_target:  
+            if emptiest >= bucket_target or time.time() - start > 300:
                 break
 
         # the first kept tile of each (type, bucket), for the debug plot
@@ -256,11 +258,6 @@ class ConfidenceSAE:
         for j, latent in enumerate(found):
             for name in holders[latent]:
                 axis.add_patch(Rectangle((j - 0.5, types.index(name) - 0.5), 1, 1, fill=False, edgecolor="limegreen", linewidth=2.5))
-        # number of types each latent is top-k for, below the rotated column labels (offset in points, since their length varies): green when shared
-        offset = 8 + 6 * max(len(label) for label in col_labels)
-        axis.annotate("shared by", xy=(-0.7, 0), xycoords=axis.get_xaxis_transform(), xytext=(0, -offset), textcoords="offset points", ha="right", va="top", fontsize=9, annotation_clip=False)
-        for j, latent in enumerate(found):
-            axis.annotate(str(len(holders[latent])), xy=(j, 0), xycoords=axis.get_xaxis_transform(), xytext=(0, -offset), textcoords="offset points", ha="center", va="top", fontsize=9, color="limegreen" if len(holders[latent]) > 1 else "black", annotation_clip=False)
         figure.suptitle(f"{layer_name}: found latents and their correlation with each type's intensity")
         figures["found_latents"] = figure
 
@@ -271,6 +268,9 @@ class ConfidenceSAE:
         axes = figure.subplots(len(self._cfg["perturbations"]["methods"]), num_buckets, squeeze=False)
         for row, name, entries in zip(axes, self._cfg["perturbations"]["methods"], debug):
             for axis, entry in zip(row, entries):
+                if entry is None:  # bucket left empty by the time limit
+                    axis.axis("off")
+                    continue
                 axis.imshow(entry["tile"].permute(1, 2, 0).numpy())  # (H, W, 3)
                 axis.set_title(f"{name} {entry['intensity']:.3f}", fontsize=9)
                 axis.axis("off")

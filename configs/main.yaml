@@ -124,7 +124,7 @@ interpret:
   model_weights: model_ema # checkpoint key: model_ema (teacher) or model (student)
   datasets: [pathorob_camelyon, ucla_lung] # toggles: a dataset is analyzed only if listed
   extract:
-    num_samples: 10000 # stratified subsample of the dataset
+    num_samples: 20000 # stratified subsample of the dataset
     batch_size: 512
     num_workers: 2 # image decoding only
     layer_stride: 4 # every n-th layer, counted from the last
@@ -226,7 +226,7 @@ interpret:
           shuffle_16: null
           shuffle_56: null
     coverage:
-        cap: 0.15  # highest intensity kept: mean absolute pixel difference in [0, 1]
-        bucket_width: 0.03  # intensity buckets of this width over [0, cap]
+        cap: 0.4  # highest intensity kept: mean absolute pixel difference in [0, 1]
+        bucket_width: 0.08  # intensity buckets of this width over [0, cap]
         fraction: 0.5  # each (type, bucket) target is fraction x validation tiles / buckets
     top_k: 5  # latents listed per group in the ranking
