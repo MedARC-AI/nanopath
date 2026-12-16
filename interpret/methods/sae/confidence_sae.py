@@ -215,8 +215,8 @@ class ConfidenceSAE:
             blocks = self._to_blocks(image, side)  # (3, N, side, side)
             shuffled = self._shuffle(blocks, strength)  # (3, N, side, side)
             perturbed = self._from_blocks(shuffled, image.shape, side)  # (3, H, W)
-        elif kind.startswith("mixedshuffle_"):
-            # kind is mix_<side>: the top half of the blocks from this image, the bottom half from a partner of another class in the batch, then shuffled as in shuffle_<side>
+        elif kind.startswith("mixed_"):
+            # kind is mixed_<side>: a strength fraction of this image's blocks, at random positions, is replaced by the partner's blocks at the same positions
             side = int(kind.split("_")[1])
             assert image.shape[-2] % side == 0 and image.shape[-1] % side == 0, f"{kind} needs side to divide H and W evenly"
 
@@ -227,13 +227,13 @@ class ConfidenceSAE:
             other_class = [j for j in range(len(images)) if classes[j] != image_class]  # batch indices of the tiles from another class
             partner = random.choice(other_class)  # a uniformly random one of them
             
-            # turn both images to blocks and send half of the blocks from either image to _shuffle
             blocks = self._to_blocks(image, side)  # (3, N, side, side)
             partner_blocks = self._to_blocks(images[partner], side)  # (3, N, side, side)
-            half = blocks.shape[1] // 2
-            mixed = torch.cat([blocks[:, : half], partner_blocks[:, half :]], dim=1)  # (3, N, side, side)
-            shuffled = self._shuffle(mixed, strength)  # (3, N, side, side)
-            perturbed = self._from_blocks(shuffled, image.shape, side)  # (3, H, W)
+            count = round(strength * partner_blocks.shape[1])  # how many blocks come from the partner
+            partner_slots = torch.randperm(blocks.shape[1])[:count]  # random slots in the original image
+            mixed = blocks.clone()  # blocks is a view for side 1, so write to a copy
+            mixed[:, partner_slots] = partner_blocks[:, partner_slots]
+            perturbed = self._from_blocks(mixed, image.shape, side)  # (3, H, W)
 
         assert perturbed.shape == image.shape, f"{kind} changed the tile shape to {tuple(perturbed.shape)}"
 
