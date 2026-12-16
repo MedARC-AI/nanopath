@@ -14,7 +14,7 @@ from torchvision.transforms.functional import gaussian_blur
 from interpret.data import DeviceLoader
 from interpret.methods.sae.sae_utils import label_concepts, train_sae
 
-BUCKET_TABLE_BATCHES = 10  # batches between bucket tables, printing every batch floods the log
+BUCKET_TABLE_BATCHES = 100  # batches between bucket tables, printing every batch floods the log
 
 
 class ConfidenceSAE:
