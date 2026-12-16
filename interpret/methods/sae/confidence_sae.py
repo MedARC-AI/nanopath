@@ -2,6 +2,7 @@
 
 import itertools
 import math
+import random
 import time
 import torch
 from einops import rearrange
@@ -62,12 +63,12 @@ class ConfidenceSAE:
             perturbation_ids = torch.randint(len(self._cfg["perturbations"]["methods"]), (len(images),)).tolist()
             unit_strengths = torch.rand(len(images)).tolist()  # in [0, 1), mapped onto each type's range below
 
-            for image, perturbation_id, unit_strength in zip(images, perturbation_ids, unit_strengths):
+            for i, (perturbation_id, unit_strength) in enumerate(zip(perturbation_ids, unit_strengths)):
                 name = self._cfg["perturbations"]["methods"][perturbation_id]
                 low, high = strength_ranges[name]  # this type's range from the config
                 strength = low + (high - low) * unit_strength  # unit draw mapped onto that range
-                perturbed = self._perturb(image, self._cfg["perturbations"]["methods"][perturbation_id], strength)  # (3, H, W) in (-inf, inf), no assumed scale as we may implement a diverse set of perturbations
-                intensity = (perturbed - image).abs().mean().item()  # in [0, inf): some perturbations may leave the perturbed tile outside [0, 1] which can drive the intensity above [0, 1] (not below because we take absolute values)
+                perturbed = self._perturb(batch, i, self._cfg["perturbations"]["methods"][perturbation_id], strength)  # (3, H, W) in (-inf, inf), no assumed scale as we may implement a diverse set of perturbations
+                intensity = (perturbed - images[i]).abs().mean().item()  # in [0, inf): some perturbations may leave the perturbed tile outside [0, 1] which can drive the intensity above [0, 1] (not below because we take absolute values)
                 bucket = self._get_bucket_index(intensity)
                 if intensity < coverage["cap"] and kept_counts[perturbation_id][bucket] < bucket_target:  # discard if intensity is above the cap or when bucket full
                     kept_tiles.append(perturbed)  # (3, H, W) on the device
@@ -188,7 +189,9 @@ class ConfidenceSAE:
         return blocks
 
     # perturbations that simulate loss of confidence in the prediction (if they occurred in real life a human practitioner should say "cant diagnose this with confidence")
-    def _perturb(self, image, kind, strength):
+    def _perturb(self, batch, i, kind, strength):
+        images = batch["image"]  # (B, 3, H, W)
+        image = images[i]
         if kind == "blur":
             # kernel_size is the width of the blur's square weight grid, in pixels:
             # why 3 *:    ceil(3 * sigma) pixels from the center to the edge on one side, reaching 3 sigma (see https://en.wikipedia.org/wiki/68%E2%80%9395%E2%80%9399.7_rule)
@@ -208,8 +211,28 @@ class ConfidenceSAE:
             # kind is shuffle_<side>: blocks of side x side pixels (shuffle_1 is pixels)
             side = int(kind.split("_")[1])
             assert image.shape[-2] % side == 0 and image.shape[-1] % side == 0, f"{kind} needs side to divide H and W evenly"
+
             blocks = self._to_blocks(image, side)  # (3, N, side, side)
             shuffled = self._shuffle(blocks, strength)  # (3, N, side, side)
+            perturbed = self._from_blocks(shuffled, image.shape, side)  # (3, H, W)
+        elif kind.startswith("mixed_shuffle"):
+            # kind is mix_<side>: the top half of the blocks from this image, the bottom half from a partner of another class in the batch, then shuffled as in shuffle_<side>
+            side = int(kind.split("_")[1])
+            assert image.shape[-2] % side == 0 and image.shape[-1] % side == 0, f"{kind} needs side to divide H and W evenly"
+
+            # find partner image for mixing from a different class
+            # random order, not the first match, so each pass over the dataloader pairs this image with a different partner
+            classes = batch["labels"][self._cfg["train"]["stratify"]]  # (B,) the class of each tile, mix partners must differ in it
+            image_class = classes[i]
+            other_class = [j for j in range(len(images)) if classes[j] != image_class]  # batch indices of the tiles from another class
+            partner = random.choice(other_class)  # a uniformly random one of them
+            
+            # turn both images to blocks and send half of the blocks from either image to _shuffle
+            blocks = self._to_blocks(image, side)  # (3, N, side, side)
+            partner_blocks = self._to_blocks(images[partner], side)  # (3, N, side, side)
+            half = blocks.shape[1] // 2
+            mixed = torch.cat([blocks[:, : half], partner_blocks[:, half :]], dim=1)  # (3, N, side, side)
+            shuffled = self._shuffle(mixed, strength)  # (3, N, side, side)
             perturbed = self._from_blocks(shuffled, image.shape, side)  # (3, H, W)
 
         assert perturbed.shape == image.shape, f"{kind} changed the tile shape to {tuple(perturbed.shape)}"
