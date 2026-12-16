@@ -207,7 +207,7 @@ interpret:
         batch_size: 512
         epochs: 4000
         num_folds: 5  # only one fold is used, so 5 folds = 20% validation
-        l1_weight: 5.0e-3
+        l1_weight: 1.0e-2
         learning_rate: 1.0e-3
         ultra_low_fraction: 0.001
         leakage_group: slide_id
@@ -231,8 +231,8 @@ interpret:
           mixed_16: [0.0, 0.5]
           mixed_56: [0.0, 0.5]
     coverage:
-        cap: 0.25  # highest intensity kept: mean absolute pixel difference in [0, 1]
-        bucket_width: 0.05  # intensity buckets of this width over [0, cap]
+        cap: 0.2  # highest intensity kept: mean absolute pixel difference in [0, 1]
+        bucket_width: 0.04  # intensity buckets of this width over [0, cap]
         fraction: 0.5  # fraction of validation set to use for each perturbation type
-        max_tries: 20000  # candidates drawn across all passes before stopping, even with buckets unfilled
+        max_tries: 50000  # candidates drawn across all passes before stopping, even with buckets unfilled
     top_k: 10  # latents listed per group in the ranking

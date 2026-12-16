@@ -296,7 +296,7 @@ class ConfidenceSAE:
         types = self._cfg["perturbations"]["methods"]
         figure = Figure(figsize=(2.4 * num_buckets + 6, 2.6 * len(types)))
         # the last three columns are a narrow spacer, then the scatters of the top and K-th latents
-        axes = figure.subplots(len(types), num_buckets + 3, squeeze=False, gridspec_kw={"width_ratios": [1] * num_buckets + [0.3, 2, 2]})
+        axes = figure.subplots(len(types), num_buckets + 3, squeeze=False, gridspec_kw={"width_ratios": [1] * num_buckets + [0.3, 2, 2], "wspace": 0.6})
         for row, name, entries in zip(axes, types, debug):
             for axis, entry in zip(row, entries):
                 if entry is None:  # bucket left empty by the try limit
