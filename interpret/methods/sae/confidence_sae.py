@@ -215,7 +215,7 @@ class ConfidenceSAE:
             blocks = self._to_blocks(image, side)  # (3, N, side, side)
             shuffled = self._shuffle(blocks, strength)  # (3, N, side, side)
             perturbed = self._from_blocks(shuffled, image.shape, side)  # (3, H, W)
-        elif kind.startswith("mixed_shuffle"):
+        elif kind.startswith("mixedshuffle_"):
             # kind is mix_<side>: the top half of the blocks from this image, the bottom half from a partner of another class in the batch, then shuffled as in shuffle_<side>
             side = int(kind.split("_")[1])
             assert image.shape[-2] % side == 0 and image.shape[-1] % side == 0, f"{kind} needs side to divide H and W evenly"
