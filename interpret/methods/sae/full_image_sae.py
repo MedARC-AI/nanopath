@@ -30,7 +30,7 @@ class FullImageSAE:
         all_labels = activation_dataset.get_block("labels", to_device=False)  # {field: (N,)} on the CPU (not needed on GPU as SAE training is self-supervised)
         run_name = f"full_image_sae-{self._dataset}-{layer_name}"
         weights_save_path = self._results_dir / "full_image_sae_weights.pt"
-        sae, val_indices = train_sae(tiles, all_labels, self._cfg["train"], self._cfg["model"], self._seed, run_name, self._wandb_dir, weights_save_path)
+        sae, _, val_indices = train_sae(tiles, all_labels, self._cfg["train"], self._cfg["model"], self._seed, run_name, self._wandb_dir, weights_save_path)
 
         # STEP 2: name the latents on the validation tiles, which the SAE was not fit on
         with torch.inference_mode():

@@ -124,7 +124,7 @@ interpret:
   model_weights: model_ema # checkpoint key: model_ema (teacher) or model (student)
   datasets: [pathorob_camelyon, ucla_lung] # toggles: a dataset is analyzed only if listed
   extract:
-    num_samples: 20000 # stratified subsample of the dataset (smoke: set to 100)
+    num_samples: 100 # stratified subsample of the dataset (full run: set to 20000)
     batch_size: 512
     num_workers: 2 # image decoding only
     layer_stride: 4 # every n-th layer, counted from the last
@@ -215,7 +215,7 @@ interpret:
           pathorob_camelyon: biological_class
           ucla_lung: progression
     perturbations: 
-      methods: [blur, brightness, noise, saturation, hue, shuffle_1, shuffle_16, shuffle_56, mixed_1, mixed_16, mixed_56]  # shuffle_<side> moves side x side blocks, side must divide 224; mixed_<side> mixes with another class
+      methods: [blur, brightness, noise, saturation, hue, shuffle_1, shuffle_4, shuffle_16, shuffle_56, mixed_1, mixed_4, mixed_16, mixed_56]  # shuffle_<side> moves side x side blocks, side must divide 224; mixed_<side> mixes with another class
       strength_ranges:  # {type: [low, high]} of each type in perturbations
           blur: [0.5, 32.0]  # Gaussian sigma in pixels, drawn uniformly; must be above 0
           brightness: [0.2, 2.0]  # multiplier on the pixels, drawn uniformly
@@ -230,9 +230,12 @@ interpret:
           mixed_4: [0.0, 0.5]
           mixed_16: [0.0, 0.5]
           mixed_56: [0.0, 0.5]
-    coverage:
+      coverage:
         cap: 0.2  # highest intensity kept: mean absolute pixel difference in [0, 1]
         bucket_width: 0.04  # intensity buckets of this width over [0, cap]
         fraction: 0.5  # fraction of validation set to use for each perturbation type
         max_tries: 100000  # candidates drawn across all passes before stopping, even with buckets unfilled
+    probe_target: # the linear_probe target whose entropy and correctness are correlated with the latents
+      pathorob_camelyon: biological_class
+      ucla_lung: progression
     top_k: 10  # latents listed per group in the ranking

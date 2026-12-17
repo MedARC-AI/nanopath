@@ -341,7 +341,7 @@ def run_pipeline(name, checkpoint_path, results_dir, activation_cache_dir, cfg, 
             method = FullImageSAE(activation_datasets, icfg["seed"], icfg[method_name], name, results_dir, cfg["project"]["wandb_dir"])
         elif method_name == "confidence_sae":
             activation_datasets = {layer: ActivationDataset(data_dir, layer, device, image=True) for layer in kept_layers}
-            method = ConfidenceSAE(activation_datasets, model, device, train_cfg["data"], icfg["seed"], icfg[method_name], extract_cfg["batch_size"], name, results_dir, cfg["project"]["wandb_dir"])
+            method = ConfidenceSAE(activation_datasets, model, device, train_cfg["data"], icfg["seed"], icfg[method_name], icfg["linear_probe"], extract_cfg["batch_size"], name, results_dir, cfg["project"]["wandb_dir"])
         else:
             raise KeyError(f"Unknown method '{method_name}'; add it to the method dispatch in run_pipeline of interpret/interpret.py")
         method.run()

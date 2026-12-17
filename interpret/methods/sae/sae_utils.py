@@ -102,7 +102,7 @@ def train_sae(tiles, all_labels, cfg, model_cfg, seed, run_name, wandb_dir, weig
     torch.save(sae.state_dict(), weights_path)  # the state dict also holds the standardization statistics
     wandb.finish()
 
-    return sae, val_indices
+    return sae, train_indices, val_indices
 
 # -------------------------------------------------------------------------------------------------
 # CONCEPT LABELING

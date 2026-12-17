@@ -28,10 +28,12 @@ class LinearProbe(Probe):
     BEST = max
     VARIANTS_KEY = "targets"
 
-    def __init__(self, activation_datasets, device, seed, method_cfg, dataset):
+    def __init__(self, activation_datasets, device, seed, method_cfg, dataset, split=None):
         method_cfg = {**method_cfg, "targets": method_cfg["targets"][dataset]}  # index out the value of this dataset
-        super().__init__(activation_datasets, device, seed, method_cfg, variants=method_cfg["targets"])
+        super().__init__(activation_datasets, device, seed, method_cfg, variants=method_cfg["targets"], split=split)
         self.results["briefing"] = self.print_briefing(list(activation_datasets.values())[0])
+        self.val_probabilities = {}  # (variant, layer, fold, setting) to (n_val, K) softmax of the validation tiles
+        self.val_predictions = {}  # (variant, layer, fold, setting) to (n_val,) predicted class of the validation tiles
 
     # -------------------------------------------------------------------------------------------------
     # HOOKS
@@ -103,16 +105,21 @@ class LinearProbe(Probe):
         for model_index, setting_name in enumerate(setting_names):
             val_outputs = torch.cat(evaluation_state["outputs"][model_index])  # (n_val, K)
             assert val_outputs.shape == (y_true.shape[0], num_classes)
-            probabilities = torch.softmax(val_outputs, dim=1).cpu().numpy()
-            y_pred = probabilities.argmax(axis=1)
-
+            key = (variant, layer_name, fold, setting_name)
+            probabilities = torch.softmax(val_outputs, dim=1).cpu()  # (n_val, K)
+            self.val_probabilities[key] = probabilities
+            y_pred = probabilities.argmax(dim=1)
+            self.val_predictions[key] = y_pred
+            
             # compute metrics
+            probabilities_np = probabilities.numpy()
+            y_pred_np = y_pred.numpy()
             results[setting_name] = {
-                "balanced_accuracy": balanced_accuracy_score(y_true, y_pred),
-                "macro_f1": f1_score(y_true, y_pred, average="macro", zero_division=0),
+                "balanced_accuracy": balanced_accuracy_score(y_true, y_pred_np),
+                "macro_f1": f1_score(y_true, y_pred_np, average="macro", zero_division=0),
                 # macro one-vs-rest AUROC for any number of classes: with one-hot labels, sklearn treats every class as its own binary problem and averages them
                 # (the multi_class="ovr" form of roc_auc_score needs a 1-D score when there are two classes, so it would need an if/else)
-                "macro_auroc": roc_auc_score(np.eye(num_classes)[y_true], probabilities, average="macro"),
+                "macro_auroc": roc_auc_score(np.eye(num_classes)[y_true], probabilities_np, average="macro"),
             }
         return results
 
@@ -135,7 +142,7 @@ class LinearProbe(Probe):
         group_field = self._cfg["leakage_group"]
         group_names = self.label_names[group_field]
 
-        num_trainings = len(self._cfg["targets"]) * len(self.layer_names) * self._cfg["folds"] * num_grid_points
+        num_trainings = sum(len(self.folds[target]) for target in self._cfg["targets"]) * len(self.layer_names) * num_grid_points
         total_steps = 0  # optimizer steps of all trainings: every target has its own folds, every fold is trained for every layer and grid point
         for target in self._cfg["targets"]:
             for train_indices, _ in self.folds[target]:
@@ -143,7 +150,7 @@ class LinearProbe(Probe):
 
         lines = ["LINEAR PROBE: run briefing", "", "PLAN"]
         lines.append(f"targets: {', '.join(self._cfg['targets'])} | layers: {', '.join(self.layer_names)} | input: [CLS, patch mean], {input_dim} values")
-        lines.append(f"examples: {len(first_dataset)} tiles in {len(group_names)} groups of {self._cfg['leakage_group']} | folds: {self._cfg['folds']} per target (StratifiedGroupKFold on {self._cfg['leakage_group']}, stratified on the target, seed {self.seed})")
+        lines.append(f"examples: {len(first_dataset)} tiles in {len(group_names)} groups of {self._cfg['leakage_group']} | folds: {len(self.folds[next(iter(self._cfg['targets']))])} per target (StratifiedGroupKFold on {self._cfg['leakage_group']}, stratified on the target, seed {self.seed})")
         lines.append(f"grid: {len(self._cfg['lrs'])} learning rates x {len(self._cfg['weight_decays'])} weight decays = {num_grid_points} settings | {self._cfg['epochs']} epochs, batch size {self._cfg['batch_size']}")
         lines.append(f"total: {num_trainings} trainings, about {total_steps / 1e6:.1f} M optimizer steps")
         lines.append("")

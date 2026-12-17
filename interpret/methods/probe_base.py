@@ -14,7 +14,8 @@ from interpret.data import DeviceLoader
 
 
 class Probe:
-    def __init__(self, activation_datasets, device, seed, method_cfg, variants):
+    # split: an optional (train indices, val indices) pair that is the only fold of every variant (None builds method_cfg["folds"] group-stratified k-fold splits instead)
+    def __init__(self, activation_datasets, device, seed, method_cfg, variants, split=None):
         self._activation_datasets = activation_datasets  # {layer name: ActivationDataset}, see data.py
         self.device = device  # where the models live (the activation datasets already hand out tensors on it)
         self.seed = seed  # only for the fold splitter, the one exception to the seeding policy (main() in interpret.py)
@@ -34,11 +35,14 @@ class Probe:
         # DATA LEAKAGE PREVENTION
         # STRATIFICATION
         self.folds = {}
-        for variant in variants:
-            splitter = StratifiedGroupKFold(n_splits=self._cfg["folds"], shuffle=True, random_state=seed)  # the one exception to the seeding policy (main() in interpret.py): all variants share their folds
-            self.folds[variant] = []
-            for train_indices, val_indices in splitter.split(list(range(len(first_dataset))), self._call_stratify_labels(variant).numpy(), groups=group_ids):
-                self.folds[variant].append((train_indices.tolist(), val_indices.tolist()))
+        if split is not None:
+            self.folds = {variant: [split] for variant in variants}
+        else:
+            for variant in variants:
+                splitter = StratifiedGroupKFold(n_splits=self._cfg["folds"], shuffle=True, random_state=seed)  # the one exception to the seeding policy (main() in interpret.py): all variants share their folds
+                self.folds[variant] = []
+                for train_indices, val_indices in splitter.split(list(range(len(first_dataset))), self._call_stratify_labels(variant).numpy(), groups=group_ids):
+                    self.folds[variant].append((train_indices.tolist(), val_indices.tolist()))
 
     # -------------------------------------------------------------------------------------------------
     # HOOK DECLARATIONS
