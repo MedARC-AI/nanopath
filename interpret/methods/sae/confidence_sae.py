@@ -37,18 +37,35 @@ class ConfidenceSAE:
         self._wandb_dir = Path(wandb_dir)  # the W&B files go under /data, not the repo (see AGENTS.md)
         self.results = None  # set by run(), the results contract is in run_pipeline of interpret.py
 
+    # high level steps of run:
+    # - train an SAE on the training fold
+    # - define labelling experiments: each pairs the SAE codes of some tiles with a target value per tile
+    #    perturbation experiments (one per perturbation type) target the measured intensity, probe experiments (entropy, correct) target the probe outputs
+    # - run every labelling experiment on the trained SAE: correlate each latent's code with the target to label the latent
     def run(self):
         layer_name = list(self._activation_datasets.keys())[self._cfg["layer"]]  # the kept layer, by index in forward order
         activation_dataset = self._activation_datasets[layer_name]
 
-        # STEP 1: train the SAE on the training folds
+        # -------------------------------------------------------------------------------------------------
+        # TRAIN SAE
+        # -------------------------------------------------------------------------------------------------
+
         tiles = activation_dataset.get_block("activations", "cls")  # (N, C) on the device
         all_labels = activation_dataset.get_block("labels", to_device=False)  # {field: (N,)} on the CPU
         run_name = f"confidence_sae-{self._dataset_name}-{layer_name}"
         weights_path = self._results_dir / "confidence_sae_weights.pt"  # not sae_weights.pt, which full_image_sae writes here
         sae, train_indices, val_indices = train_sae(tiles, all_labels, self._cfg["train"], self._cfg["model"], self._seed, run_name, self._wandb_dir, weights_path)  # (N_train,), (n_val,) the training and validation tiles
 
-        # STEP 2: collect perturbed validation tiles until every (type, intensity bucket) holds its target count or the try limit is reached
+        # labelling-experiment-name to (SAE codes of its tiles, target value of each tile)
+        # e.g. "blur": (codes of the blurred tiles (n_blur, dict_size), measured intensity of each blurred tile (n_blur,))
+        # probe experiments follow the same shape, e.g. "entropy": (codes of the validation tiles (n_val, dict_size), entropy of each tile's prediction (n_val,))
+        labelling_experiments_data = {}
+
+        # -------------------------------------------------------------------------------------------------
+        # PERTURBATION-BASED LABELLING EXPERIMENTS
+        # -------------------------------------------------------------------------------------------------
+
+        # collect perturbed validation tiles until every (type, intensity bucket) holds its target count or the try limit is reached
         coverage = self._cfg["perturbations"]["coverage"]
         num_buckets = round(coverage["cap"] / coverage["bucket_width"])  # buckets of bucket_width over [0, cap]
         bucket_target = round(coverage["fraction"] * len(val_indices) / num_buckets)  # tiles per bucket, the same for every type
@@ -95,15 +112,16 @@ class ConfidenceSAE:
                 break
 
         # the first kept tile of each (type, bucket), for the debug plot
-        debug = [[None] * num_buckets for _ in self._cfg["perturbations"]["methods"]]
+        debug = {name: [None] * num_buckets for name in self._cfg["perturbations"]["methods"]}
         for tile, perturbation_id, intensity in zip(kept_tiles, kept_perturbation_ids, kept_intensities):
             bucket = self._get_bucket_index(intensity)
-            if debug[perturbation_id][bucket] is None:
+            name = self._cfg["perturbations"]["methods"][perturbation_id]
+            if debug[name][bucket] is None:
                 # perturbed range is unknown, so clamp to [0, 1]: strong perturbations visually saturate here
                 # instead of byte() wrapping out-of-range values, which is the honest display of a very strong perturbation
-                debug[perturbation_id][bucket] = {"tile": (tile.clamp(0, 1) * 255).byte().cpu(), "intensity": intensity}  # (3, H, W) uint8
+                debug[name][bucket] = {"tile": (tile.clamp(0, 1) * 255).byte().cpu(), "intensity": intensity}  # (3, H, W) uint8
 
-        # STEP 3: forward pass over the kept tiles, in batches of extract.batch_size
+        # forward pass over the kept tiles, in batches of extract.batch_size
         hook_storage = {}
         self._model.register_interpretability_hooks(hook_storage)
         kept_embeddings = []  # one (K, dict_size) CPU tensor per chunk, K = batch_size except the last chunk (the remainder)
@@ -119,47 +137,20 @@ class ConfidenceSAE:
                 sae_codes = sae.encode(cls)  # (K, dict_size) on the device
                 kept_embeddings.append(sae_codes.cpu())
 
-        # STEP 4: for each group (each type and "all perturbations"), find the top_k latents most strongly correlated with intensity
-        sae_embeddings = torch.cat(kept_embeddings)  # (N, dict_size) on the CPU, cat list of per-batch tensors into one tensor
+        # fill the perturbation-based labelling experiments: each type's kept tiles against their intensity
+        sae_embeddings = torch.cat(kept_embeddings)  # (N, dict_size) on the CPU
         intensities = torch.tensor(kept_intensities)  # (N,)
         perturbation_ids = torch.tensor(kept_perturbation_ids)  # (N,)
-        group_masks = {}  # group name maps to a (N,) boolean-mask over the kept tiles (was this tile perturbed with the selected perturbation)
         for i, name in enumerate(self._cfg["perturbations"]["methods"]):
-            group_masks[name] = perturbation_ids == i
-        group_masks["all perturbations"] = torch.ones(len(perturbation_ids), dtype=torch.bool)
-        ranking, latent_correlations_by_type = {}, {}
-        for group_name, in_group in group_masks.items():
-            # slice out tile-embeddings and intesities that are in the current perturbation-group
-            sae_embeddings_in_group = sae_embeddings[in_group]
-            targets_in_group = intensities[in_group]  
-            # label_concepts needs a (n, T) targets matrix, T = number of labels; we have one label, so add a dummy dimension of size 1
-            targets_in_group = targets_in_group.unsqueeze(1)  # (n, 1)
-            concepts = label_concepts(sae_embeddings_in_group, targets_in_group, ["intensity"])
-            signed = concepts["correlations"][:, 0]  # label_concepts returns (dict_size, T) with T = 1 label in our context, so we index out the zero position
-            top_latent_indices = signed.abs().topk(self._cfg["top_k"]).indices  # (top_k,) latents with the largest absolute correlation with intensity
-            ranking[group_name] = {"latents": top_latent_indices.tolist(), "correlations": signed[top_latent_indices].tolist()}
-            
-            if group_name in self._cfg["perturbations"]["methods"]:  # do not store for "all perturbations" group
-                latent_correlations_by_type[group_name] = signed  # (dict_size,)
+            in_type = perturbation_ids == i  # (N,) the kept tiles of this type
+            labelling_experiments_data[name] = (sae_embeddings[in_type], intensities[in_type])
 
-        # STEP 5: partition the top latents into specific (in the top of exactly one perturbation type) and shared (in the top of two or more types)
-        holders = {}  # latent to the perturbation types whose top latents include it
-        for name in self._cfg["perturbations"]["methods"]:
-            for latent in ranking[name]["latents"]:
-                if latent not in holders:
-                    holders[latent] = []
-                holders[latent].append(name)
-        # now that we know what perturbation type each latent is top for, categorize the latents into specific and shared
-        specific = {}  # latent to its one perturbation type, in a list
-        shared = {}  # latent to the two or more perturbation types, in a list
-        for latent, names in holders.items():
-            if len(names) == 1:
-                specific[latent] = names
-            else:
-                shared[latent] = names
+        # -------------------------------------------------------------------------------------------------
+        # PROBING-BASED LABELLING EXPERIMENTS
+        # -------------------------------------------------------------------------------------------------
 
-        # STEP 6: correlate every latent with a linear probe's entropy and correctness on the validation tiles
-        target = self._cfg["probe_target"][self._dataset_name]
+        # probe the validation tiles for entropy and correctness, then fill the labelling experiments
+        target = self._cfg["probe"]["target"][self._dataset_name]
         probe_cfg = {**self._linear_probe_cfg, "targets": {self._dataset_name: [target]}}
         split = (train_indices.tolist(), val_indices.tolist())
         probe = LinearProbe({layer_name: activation_dataset}, self._device, self._seed, probe_cfg, self._dataset_name, split)
@@ -175,16 +166,38 @@ class ConfidenceSAE:
         with torch.inference_mode():
             probe_embeddings = sae.encode(tiles[val_indices]).cpu()  # (n_val, dict_size)
 
-        probe_names = ["entropy", "correct"]
-        probe_values = torch.stack([entropy, correct], dim=1)  # (n_val, 2)
-        concepts = label_concepts(probe_embeddings, probe_values, probe_names)
-        for j, name in enumerate(probe_names):
-            signed = concepts["correlations"][:, j]  # (dict_size,)
-            top_latent_indices = signed.abs().topk(self._cfg["top_k"]).indices
-            ranking[name] = {"latents": top_latent_indices.tolist(), "correlations": signed[top_latent_indices].tolist()}
-            latent_correlations_by_type[name] = signed
+        probe_outputs = {"entropy": entropy, "correct": correct}  # (n_val,) each, by name
+        for name in self._cfg["probe"]["methods"]:
+            labelling_experiments_data[name] = (probe_embeddings, probe_outputs[name])
 
-        self.results = {"layer_name": layer_name, "ranking": ranking, "latent_correlations_by_type": latent_correlations_by_type, "specific": specific, "shared": shared, "debug": debug, "embeddings": sae_embeddings, "intensities": intensities, "perturbation_ids": perturbation_ids, "probe": {"entropy": entropy, "correct": correct, "embeddings": probe_embeddings}}
+        # -------------------------------------------------------------------------------------------------
+        # LABEL THE SAE CHANNELS
+        # -------------------------------------------------------------------------------------------------
+
+        # label each experiment's embeddings with its targets, then keep the top_k latents by absolute correlation
+        labelling_results = {}  # experiment name to its embeddings, target, signed correlation per latent, and the top_k latents with their correlations
+        for name, (embeddings, values) in labelling_experiments_data.items():
+            signed = label_concepts(embeddings, values.unsqueeze(1), [name])["correlations"][:, 0]  # (dict_size,) one label gives a (dict_size, 1) matrix ie index out column 0 to obtain a vector
+            top_latent_indices = signed.abs().topk(self._cfg["top_k"]).indices  # (top_k,) latents with the largest absolute correlation
+            labelling_results[name] = {"embeddings": embeddings, "target": values, "correlations": signed, "top_latents": top_latent_indices.tolist(), "top_latent_correlations": signed[top_latent_indices].tolist()}
+
+        # partition the top latents into specific (in the top of exactly one perturbation type) and shared (in the top of two or more types)
+        types_per_latent = {}  # latent to the perturbation types whose top latents include it
+        for name in self._cfg["perturbations"]["methods"]:
+            for latent in labelling_results[name]["top_latents"]:
+                if latent not in types_per_latent:
+                    types_per_latent[latent] = []
+                types_per_latent[latent].append(name)
+        # now that we know what perturbation type each latent is top for, categorize the latents into specific and shared
+        specific = {}  # latent to its one perturbation type, in a list
+        shared = {}  # latent to the two or more perturbation types, in a list
+        for latent, names in types_per_latent.items():
+            if len(names) == 1:
+                specific[latent] = names
+            else:
+                shared[latent] = names
+
+        self.results = {"layer_name": layer_name, "labelling_results": labelling_results, "specific": specific, "shared": shared, "debug": debug}
 
     # chops a (3, H, W) image into (3, N, side, side) blocks, row-major over the block grid
     def _to_blocks(self, image, side):
@@ -275,29 +288,23 @@ class ConfidenceSAE:
     # bucket i covers [i * width, (i + 1) * width), e.g. 0.12 sits in bucket_index 2 (when using width 0.05)
     def _get_bucket_index(self, intensity):
         return math.floor(intensity / self._cfg["perturbations"]["coverage"]["bucket_width"])
-    
-    # -------------------------------------------------------------------------------------------------
-    # PLOTTING
-    # -------------------------------------------------------------------------------------------------
 
     def plot(self):
         layer_name = self.results["layer_name"]
-        ranking = self.results["ranking"]
+        labelling_results = self.results["labelling_results"]
         figures = {}
 
-        # one row per type and per probe label: the histogram of every latent's signed correlation over a fixed [-1, 1] axis, the top latents as orange markers
-        types = self._cfg["perturbations"]["methods"]
-        by_type = self.results["latent_correlations_by_type"]
-        figure = Figure(figsize=(8, 2.4 * len(by_type)), constrained_layout=True)
-        axes = figure.subplots(len(by_type), 1, sharex=True, squeeze=False)
-        for axis, name in zip(axes[:, 0], by_type):
-            axis.hist(by_type[name].numpy(), bins=50, range=(-1, 1), color="tab:blue", alpha=0.6)  # (dict_size,)
+        # one row per experiment: the histogram of every latent's signed correlation over a fixed [-1, 1] axis, the top latents as orange markers
+        figure = Figure(figsize=(8, 2.4 * len(labelling_results)), constrained_layout=True)
+        axes = figure.subplots(len(labelling_results), 1, sharex=True, squeeze=False)
+        for axis, (name, experiment) in zip(axes[:, 0], labelling_results.items()):
+            axis.hist(experiment["correlations"].numpy(), bins=50, range=(-1, 1), color="tab:blue", alpha=0.6)  # (dict_size,)
             axis.axvline(0, color="black", linewidth=0.8)
             axis.set_xlim(-1, 1)
             axis.set_title(name, loc="left")
             axis.set_ylabel("latents")
             axis.spines[["top", "right"]].set_visible(False)
-            top = ranking[name]["correlations"]
+            top = experiment["top_latent_correlations"]
             axis.plot(top, [0] * len(top), "o", color="tab:orange", markersize=6, clip_on=False, label=f"top {len(top)} latents")
             axis.legend(frameon=False)
         axes[-1, 0].set_xlabel("signed correlation")
@@ -307,8 +314,8 @@ class ConfidenceSAE:
         # the found latents: one row per type then per probe label, one column per latent (specific ones first), each cell its signed correlation with that row's target
         holders = {**self.results["specific"], **self.results["shared"]}  # latent to the types it is top for
         found = sorted(holders, key=lambda latent: len(holders[latent]))  # specific (one holder) before shared (several)
-        row_names = list(by_type)  # the types, then the probe labels
-        matrix = torch.stack([by_type[name][found] for name in row_names]).numpy()  # (num_rows, num_found)
+        row_names = list(labelling_results)  # one row per experiment
+        matrix = torch.stack([labelling_results[name]["correlations"][found] for name in row_names]).numpy()  # (num_rows, num_found)
         col_labels = [f"{latent}: {', '.join(holders[latent])}" for latent in found]
         figure = Figure(figsize=(0.6 * len(found) + 3, 0.9 * len(row_names) + 3), constrained_layout=True)
         axis = figure.subplots()
@@ -321,7 +328,7 @@ class ConfidenceSAE:
         # green border on each cell where the latent is in that type's top-k: a column with several borders is shared
         for j, latent in enumerate(found):
             for name in holders[latent]:
-                axis.add_patch(Rectangle((j - 0.5, types.index(name) - 0.5), 1, 1, fill=False, edgecolor="limegreen", linewidth=4))
+                axis.add_patch(Rectangle((j - 0.5, row_names.index(name) - 0.5), 1, 1, fill=False, edgecolor="limegreen", linewidth=4))
         # integer count of green borders per column, placed below the rotated x tick labels (offset by their longest length in points)
         label_points = 0.55 * 10 * max(len(label) for label in col_labels) + 6
         below_labels = axis.get_xaxis_transform() + ScaledTranslation(0, -label_points / 72, figure.dpi_scale_trans)
@@ -330,32 +337,27 @@ class ConfidenceSAE:
         figure.suptitle(f"{layer_name}: found latents and their correlations per type and probe label")
         figures["found_latents"] = figure
 
-        # rows are types then probe labels: probe labels have no tiles, so their bucket cells stay blank and they only get scatters, against the validation tiles' probe value
+        # rows without tiles (probe labels) keep blank bucket cells and only get scatters against their target
         debug = self.results["debug"]
-        num_buckets = len(debug[0])
-        intensities, perturbation_ids = self.results["intensities"], self.results["perturbation_ids"]
-        figure = Figure(figsize=(2.4 * num_buckets + 6, 2.6 * len(by_type)))
-        axes = figure.subplots(len(by_type), num_buckets + 3, squeeze=False, gridspec_kw={"width_ratios": [1] * num_buckets + [0.3, 1, 1]})
-        for row, name in zip(axes, by_type):
-            entries = debug[types.index(name)] if name in types else [None] * num_buckets
+        num_buckets = round(self._cfg["perturbations"]["coverage"]["cap"] / self._cfg["perturbations"]["coverage"]["bucket_width"])
+        figure = Figure(figsize=(2.4 * num_buckets + 6, 2.6 * len(labelling_results)))
+        axes = figure.subplots(len(labelling_results), num_buckets + 3, squeeze=False, gridspec_kw={"width_ratios": [1] * num_buckets + [0.3, 1, 1]})
+        for row, (name, experiment) in zip(axes, labelling_results.items()):
+            entries = debug.get(name, [None] * num_buckets)
             for axis, entry in zip(row, entries):
-                if entry is None:  # bucket left empty by the try limit, or a probe label
+                if entry is None:  # bucket left empty by the try limit, or a row without tiles
                     axis.axis("off")
                     continue
                 axis.imshow(entry["tile"].permute(1, 2, 0).numpy())  # (H, W, 3)
                 axis.set_title(f"{name} {entry['intensity']:.3f}", fontsize=9)
                 axis.axis("off")
             row[-3].axis("off")
-            # the ranking is sorted by absolute correlation, so index 0 is the top latent and index -1 the K-th
-            if name in types:  # the kept perturbed tiles of this type
-                mask = perturbation_ids == types.index(name)
-                x, embeddings = intensities[mask].numpy(), self.results["embeddings"][mask]
-            else:  # the validation tiles, against their probe value
-                x, embeddings = self.results["probe"][name].numpy(), self.results["probe"]["embeddings"]
+            # the latents are sorted by absolute correlation, so index 0 is the top latent and index -1 the K-th
+            x = experiment["target"].numpy()  # the intensity of each tile, or the probe value of each validation tile
             for axis, rank, title in ((row[-2], 0, "top 1"), (row[-1], -1, f"top {self._cfg['top_k']}")):
-                latent = ranking[name]["latents"][rank]
-                r = ranking[name]["correlations"][rank]
-                y = embeddings[:, latent].numpy()
+                latent = experiment["top_latents"][rank]
+                r = experiment["top_latent_correlations"][rank]
+                y = experiment["embeddings"][:, latent].numpy()
                 axis.scatter(x, y, s=4, color="tab:blue", alpha=0.4)
                 slope, intercept = np.polyfit(x, y, 1)  # least-squares line through the tiles
                 axis.plot([x.min(), x.max()], [slope * x.min() + intercept, slope * x.max() + intercept], color="tab:orange")

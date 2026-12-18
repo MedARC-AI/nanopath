@@ -235,7 +235,9 @@ interpret:
         bucket_width: 0.04  # intensity buckets of this width over [0, cap]
         fraction: 0.5  # fraction of validation set to use for each perturbation type
         max_tries: 100000  # candidates drawn across all passes before stopping, even with buckets unfilled
-    probe_target: # the linear_probe target whose entropy and correctness are correlated with the latents
-      pathorob_camelyon: biological_class
-      ucla_lung: progression
-    top_k: 10  # latents listed per group in the ranking
+    probe:
+      methods: [entropy, correct]  # probe outputs correlated with the latents, remove one to turn it off
+      target: # the linear_probe target the probe predicts, per dataset
+        pathorob_camelyon: biological_class
+        ucla_lung: progression
+    top_k: 10  # latents listed per experiment
