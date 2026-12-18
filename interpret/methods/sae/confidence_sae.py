@@ -56,25 +56,56 @@ class ConfidenceSAE:
         weights_path = self._results_dir / "confidence_sae_weights.pt"  # not sae_weights.pt, which full_image_sae writes here
         sae, train_indices, val_indices = train_sae(tiles, all_labels, self._cfg["train"], self._cfg["model"], self._seed, run_name, self._wandb_dir, weights_path)  # (N_train,), (n_val,) the training and validation tiles
 
+
+        # -------------------------------------------------------------------------------------------------
+        # LABEL THE SAE CHANNELS
+        # -------------------------------------------------------------------------------------------------
+        
         # labelling-experiment-name to (SAE codes of its tiles, target value of each tile)
         # e.g. "blur": (codes of the blurred tiles (n_blur, dict_size), measured intensity of each blurred tile (n_blur,))
         # probe experiments follow the same shape, e.g. "entropy": (codes of the validation tiles (n_val, dict_size), entropy of each tile's prediction (n_val,))
-        labelling_experiments_data = {}
+        perturbation_experiments, debug = self._perturbation_experiments(activation_dataset, layer_name, sae, val_indices)
+        probe_experiments = self._probe_experiments(activation_dataset, layer_name, sae, tiles, all_labels, train_indices, val_indices)
+        labelling_experiments_data = perturbation_experiments | probe_experiments
 
-        # -------------------------------------------------------------------------------------------------
-        # PERTURBATION-BASED LABELLING EXPERIMENTS
-        # -------------------------------------------------------------------------------------------------
+        # label each experiment's embeddings with its targets, then keep the top_k latents by absolute correlation
+        labelling_results = {}  # experiment name to its embeddings, target, signed correlation per latent, and the top_k latents with their correlations
+        for name, (embeddings, values) in labelling_experiments_data.items():
+            signed = label_concepts(embeddings, values.unsqueeze(1), [name])["correlations"][:, 0]  # (dict_size,) one label gives a (dict_size, 1) matrix ie index out column 0 to obtain a vector
+            top_latent_indices = signed.abs().topk(self._cfg["top_k"]).indices  # (top_k,) latents with the largest absolute correlation
+            labelling_results[name] = {"embeddings": embeddings, "target": values, "correlations": signed, "top_latents": top_latent_indices.tolist(), "top_latent_correlations": signed[top_latent_indices].tolist()}
 
+        # partition the top latents into specific (in the top of exactly one experiment) and shared (in the top of two or more)
+        experiment_names = self._cfg["perturbations"]["methods"] + self._cfg["probe"]["methods"]
+        types_per_latent = {}  # latent to the experiments whose top latents include it
+        for name in experiment_names:
+            for latent in labelling_results[name]["top_latents"]:
+                if latent not in types_per_latent:
+                    types_per_latent[latent] = []
+                types_per_latent[latent].append(name)
+        specific = {}  # latent to its one experiment, in a list
+        shared = {}  # latent to the two or more experiments, in a list
+        for latent, names in types_per_latent.items():
+            if len(names) == 1:
+                specific[latent] = names
+            else:
+                shared[latent] = names
+
+        self.results = {"layer_name": layer_name, "labelling_results": labelling_results, "specific": specific, "shared": shared, "debug": debug}
+
+    # perturbs validation tiles until every (type, intensity bucket) holds its target count, then returns each type's SAE codes against its intensity
+    # also returns the first kept tile per (type, bucket) for the debug plot
+    def _perturbation_experiments(self, activation_dataset, layer_name, sae, val_indices):
         # collect perturbed validation tiles until every (type, intensity bucket) holds its target count or the try limit is reached
         coverage = self._cfg["perturbations"]["coverage"]
         num_buckets = round(coverage["cap"] / coverage["bucket_width"])  # buckets of bucket_width over [0, cap]
         bucket_target = round(coverage["fraction"] * len(val_indices) / num_buckets)  # tiles per bucket, the same for every type
         assert bucket_target > 0, f"bucket target is {bucket_target} tiles"
-        
+
         strength_ranges = self._cfg["perturbations"]["strength_ranges"]  # {type name: [low, high]}
 
         kept_counts = [[0] * num_buckets for _ in self._cfg["perturbations"]["methods"]]  # kept tiles per (perturbation_type, bucket)
-        kept_tiles, kept_perturbation_ids, kept_intensities = [], [], []  # one entry per kept tile, on the device until STEP 3
+        kept_tiles, kept_perturbation_ids, kept_intensities = [], [], []  # one entry per kept tile, on the device until the forward pass
         loader = DeviceLoader(activation_dataset, self._device, val_indices, self._batch_size, shuffle=True)
         # the loader repeated forever (each pass is a new shuffle of the validation tiles)
         batches = itertools.chain.from_iterable(itertools.repeat(loader))
@@ -137,19 +168,18 @@ class ConfidenceSAE:
                 sae_codes = sae.encode(cls)  # (K, dict_size) on the device
                 kept_embeddings.append(sae_codes.cpu())
 
-        # fill the perturbation-based labelling experiments: each type's kept tiles against their intensity
+        # each type's kept tiles against their intensity
+        experiments = {}  # type name to (SAE codes (n_type, dict_size), intensity (n_type,))
         sae_embeddings = torch.cat(kept_embeddings)  # (N, dict_size) on the CPU
         intensities = torch.tensor(kept_intensities)  # (N,)
         perturbation_ids = torch.tensor(kept_perturbation_ids)  # (N,)
         for i, name in enumerate(self._cfg["perturbations"]["methods"]):
             in_type = perturbation_ids == i  # (N,) the kept tiles of this type
-            labelling_experiments_data[name] = (sae_embeddings[in_type], intensities[in_type])
+            experiments[name] = (sae_embeddings[in_type], intensities[in_type])
+        return experiments, debug
 
-        # -------------------------------------------------------------------------------------------------
-        # PROBING-BASED LABELLING EXPERIMENTS
-        # -------------------------------------------------------------------------------------------------
-
-        # probe the validation tiles for entropy and correctness, then fill the labelling experiments
+    # probes the validation tiles for entropy and correctness, then returns the SAE codes of the validation tiles against each probe output
+    def _probe_experiments(self, activation_dataset, layer_name, sae, tiles, all_labels, train_indices, val_indices):
         target = self._cfg["probe"]["target"][self._dataset_name]
         probe_cfg = {**self._linear_probe_cfg, "targets": {self._dataset_name: [target]}}
         split = (train_indices.tolist(), val_indices.tolist())
@@ -167,37 +197,10 @@ class ConfidenceSAE:
             probe_embeddings = sae.encode(tiles[val_indices]).cpu()  # (n_val, dict_size)
 
         probe_outputs = {"entropy": entropy, "correct": correct}  # (n_val,) each, by name
+        experiments = {}  # probe name to (SAE codes (n_val, dict_size), probe output (n_val,))
         for name in self._cfg["probe"]["methods"]:
-            labelling_experiments_data[name] = (probe_embeddings, probe_outputs[name])
-
-        # -------------------------------------------------------------------------------------------------
-        # LABEL THE SAE CHANNELS
-        # -------------------------------------------------------------------------------------------------
-
-        # label each experiment's embeddings with its targets, then keep the top_k latents by absolute correlation
-        labelling_results = {}  # experiment name to its embeddings, target, signed correlation per latent, and the top_k latents with their correlations
-        for name, (embeddings, values) in labelling_experiments_data.items():
-            signed = label_concepts(embeddings, values.unsqueeze(1), [name])["correlations"][:, 0]  # (dict_size,) one label gives a (dict_size, 1) matrix ie index out column 0 to obtain a vector
-            top_latent_indices = signed.abs().topk(self._cfg["top_k"]).indices  # (top_k,) latents with the largest absolute correlation
-            labelling_results[name] = {"embeddings": embeddings, "target": values, "correlations": signed, "top_latents": top_latent_indices.tolist(), "top_latent_correlations": signed[top_latent_indices].tolist()}
-
-        # partition the top latents into specific (in the top of exactly one experiment) and shared (in the top of two or more)
-        experiment_names = self._cfg["perturbations"]["methods"] + self._cfg["probe"]["methods"]
-        types_per_latent = {}  # latent to the experiments whose top latents include it
-        for name in experiment_names:
-            for latent in labelling_results[name]["top_latents"]:
-                if latent not in types_per_latent:
-                    types_per_latent[latent] = []
-                types_per_latent[latent].append(name)
-        specific = {}  # latent to its one experiment, in a list
-        shared = {}  # latent to the two or more experiments, in a list
-        for latent, names in types_per_latent.items():
-            if len(names) == 1:
-                specific[latent] = names
-            else:
-                shared[latent] = names
-
-        self.results = {"layer_name": layer_name, "labelling_results": labelling_results, "specific": specific, "shared": shared, "debug": debug}
+            experiments[name] = (probe_embeddings, probe_outputs[name])
+        return experiments
 
     # chops a (3, H, W) image into (3, N, side, side) blocks, row-major over the block grid
     def _to_blocks(self, image, side):
@@ -288,6 +291,10 @@ class ConfidenceSAE:
     # bucket i covers [i * width, (i + 1) * width), e.g. 0.12 sits in bucket_index 2 (when using width 0.05)
     def _get_bucket_index(self, intensity):
         return math.floor(intensity / self._cfg["perturbations"]["coverage"]["bucket_width"])
+
+    # -------------------------------------------------------------------------------------------------
+    # PLOTTING
+    # -------------------------------------------------------------------------------------------------
 
     def plot(self):
         layer_name = self.results["layer_name"]
