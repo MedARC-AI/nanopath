@@ -181,16 +181,16 @@ class ConfidenceSAE:
             top_latent_indices = signed.abs().topk(self._cfg["top_k"]).indices  # (top_k,) latents with the largest absolute correlation
             labelling_results[name] = {"embeddings": embeddings, "target": values, "correlations": signed, "top_latents": top_latent_indices.tolist(), "top_latent_correlations": signed[top_latent_indices].tolist()}
 
-        # partition the top latents into specific (in the top of exactly one perturbation type) and shared (in the top of two or more types)
-        types_per_latent = {}  # latent to the perturbation types whose top latents include it
-        for name in self._cfg["perturbations"]["methods"]:
+        # partition the top latents into specific (in the top of exactly one experiment) and shared (in the top of two or more)
+        experiment_names = self._cfg["perturbations"]["methods"] + self._cfg["probe"]["methods"]
+        types_per_latent = {}  # latent to the experiments whose top latents include it
+        for name in experiment_names:
             for latent in labelling_results[name]["top_latents"]:
                 if latent not in types_per_latent:
                     types_per_latent[latent] = []
                 types_per_latent[latent].append(name)
-        # now that we know what perturbation type each latent is top for, categorize the latents into specific and shared
-        specific = {}  # latent to its one perturbation type, in a list
-        shared = {}  # latent to the two or more perturbation types, in a list
+        specific = {}  # latent to its one experiment, in a list
+        shared = {}  # latent to the two or more experiments, in a list
         for latent, names in types_per_latent.items():
             if len(names) == 1:
                 specific[latent] = names
@@ -311,12 +311,12 @@ class ConfidenceSAE:
         figure.suptitle(f"{layer_name}: latents' correlation with perturbation intensity and probe labels")
         figures["debug_correlations"] = figure
 
-        # the found latents: one row per type then per probe label, one column per latent (specific ones first), each cell its signed correlation with that row's target
-        holders = {**self.results["specific"], **self.results["shared"]}  # latent to the types it is top for
-        found = sorted(holders, key=lambda latent: len(holders[latent]))  # specific (one holder) before shared (several)
+        # the found latents: one row per experiment, one column per latent (specific ones first), each cell its signed correlation with that row's target
+        types_per_latent = {**self.results["specific"], **self.results["shared"]}  # latent to the experiments it is top for
+        found = sorted(types_per_latent, key=lambda latent: len(types_per_latent[latent]))  # specific (one experiment) before shared (several)
         row_names = list(labelling_results)  # one row per experiment
         matrix = torch.stack([labelling_results[name]["correlations"][found] for name in row_names]).numpy()  # (num_rows, num_found)
-        col_labels = [f"{latent}: {', '.join(holders[latent])}" for latent in found]
+        col_labels = [f"{latent}: {', '.join(types_per_latent[latent])}" for latent in found]
         figure = Figure(figsize=(0.6 * len(found) + 3, 0.9 * len(row_names) + 3), constrained_layout=True)
         axis = figure.subplots()
         axis.imshow(matrix, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
@@ -325,16 +325,16 @@ class ConfidenceSAE:
         for i in range(len(row_names)):
             for j in range(len(found)):
                 axis.text(j, i, f"{matrix[i, j]:+.2f}", ha="center", va="center", fontsize=9)
-        # green border on each cell where the latent is in that type's top-k: a column with several borders is shared
+        # green border on each cell where the latent is in that experiment's top-k: a column with several borders is shared
         for j, latent in enumerate(found):
-            for name in holders[latent]:
+            for name in types_per_latent[latent]:
                 axis.add_patch(Rectangle((j - 0.5, row_names.index(name) - 0.5), 1, 1, fill=False, edgecolor="limegreen", linewidth=4))
         # integer count of green borders per column, placed below the rotated x tick labels (offset by their longest length in points)
         label_points = 0.55 * 10 * max(len(label) for label in col_labels) + 6
         below_labels = axis.get_xaxis_transform() + ScaledTranslation(0, -label_points / 72, figure.dpi_scale_trans)
         for j, latent in enumerate(found):
-            axis.text(j, 0, str(len(holders[latent])), transform=below_labels, ha="center", va="top", fontsize=9)
-        figure.suptitle(f"{layer_name}: found latents and their correlations per type and probe label")
+            axis.text(j, 0, str(len(types_per_latent[latent])), transform=below_labels, ha="center", va="top", fontsize=9)
+        figure.suptitle(f"{layer_name}: found latents and their correlations per experiment")
         figures["found_latents"] = figure
 
         # rows without tiles (probe labels) keep blank bucket cells and only get scatters against their target
