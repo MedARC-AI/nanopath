@@ -231,10 +231,24 @@ interpret:
           mixed_16: [0.0, 0.5]
           mixed_56: [0.0, 0.5]
       coverage:
-        cap: 0.2  # highest intensity kept: mean absolute pixel difference in [0, 1]
-        bucket_width: 0.04  # intensity buckets of this width over [0, cap]
-        fraction: 0.5  # fraction of validation set to use for each perturbation type
-        max_tries: 100000  # candidates drawn across all passes before stopping, even with buckets unfilled
+        buckets: 10  # intensity buckets per type over [0, cap], also the tiles per batch
+        # cap is the highest kept intensity per type (mean absolute pixel difference to original). Tune each one on example tiles from the debug_perturbations plot:
+        # raise it until only the top bucket or two look borderline, and stop before half the tiles in the buckets look absurd - 
+        # correlations should be driven by tiles that look natural and not mostly driven by strongly unnatural images
+        cap:
+          blur: 0.2
+          brightness: 0.2
+          noise: 0.3
+          saturation: 0.2
+          hue: 0.2
+          shuffle_1: 0.2
+          shuffle_4: 0.2
+          shuffle_16: 0.2
+          shuffle_56: 0.2
+          mixed_1: 0.2
+          mixed_4: 0.2
+          mixed_16: 0.2
+          mixed_56: 0.2
     probe:
       methods: [entropy, correct]  # probe outputs correlated with the latents, remove one to turn it off
       target: # the linear_probe target the probe predicts, per dataset

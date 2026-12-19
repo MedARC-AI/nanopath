@@ -1,6 +1,5 @@
 # interpret/methods/sae/confidence_sae.py: discover SAE latents that have the potential to track model confidence.
 
-import itertools
 import math
 import numpy as np
 import random
@@ -16,8 +15,7 @@ from interpret.data import DeviceLoader
 from interpret.methods.linear_probe import LinearProbe
 from interpret.methods.sae.sae_utils import label_concepts, train_sae
 
-BUCKET_TABLE_BATCHES = 100  # batches between bucket tables, printing every batch floods the log
-
+REPORT_EVERY = 50  # candidate-loop rounds between progress prints of unfilled buckets
 
 class ConfidenceSAE:
     def __init__(self, activation_datasets, model, device, data_cfg, seed, method_cfg, linear_probe_cfg, batch_size, dataset_name, results_dir, wandb_dir):
@@ -93,89 +91,69 @@ class ConfidenceSAE:
 
         self.results = {"layer_name": layer_name, "labelling_results": labelling_results, "specific": specific, "shared": shared, "debug": debug}
 
-    # perturbs validation tiles until every (type, intensity bucket) holds its target count, then returns each type's SAE codes against its intensity
+    # perturbs validation tiles per type until each intensity bucket holds one tile of every batch, then returns each type's SAE codes against its intensity
     # also returns the first kept tile per (type, bucket) for the debug plot
     def _perturbation_experiments(self, activation_dataset, layer_name, sae, val_indices):
-        # collect perturbed validation tiles until every (type, intensity bucket) holds its target count or the try limit is reached
+        # each type walks the validation set in batches of num_buckets tiles, each tile kept in a distinct bucket of its type
         coverage = self._cfg["perturbations"]["coverage"]
-        num_buckets = round(coverage["cap"] / coverage["bucket_width"])  # buckets of bucket_width over [0, cap]
-        bucket_target = round(coverage["fraction"] * len(val_indices) / num_buckets)  # tiles per bucket, the same for every type
-        assert bucket_target > 0, f"bucket target is {bucket_target} tiles"
-
-        strength_ranges = self._cfg["perturbations"]["strength_ranges"]  # {type name: [low, high]}
-
-        kept_counts = [[0] * num_buckets for _ in self._cfg["perturbations"]["methods"]]  # kept tiles per (perturbation_type, bucket)
-        kept_tiles, kept_perturbation_ids, kept_intensities = [], [], []  # one entry per kept tile, on the device until the forward pass
-        loader = DeviceLoader(activation_dataset, self._device, val_indices, self._batch_size, shuffle=True)
-        # the loader repeated forever (each pass is a new shuffle of the validation tiles)
-        batches = itertools.chain.from_iterable(itertools.repeat(loader))
-        tries = 0  # candidates drawn so far, across all passes
-        for batch_index, batch in enumerate(batches):
-            images = batch["image"]  # (B, 3, H, W) rgb tiles in [0, 1]
-            tries += len(images)
-            # random perturbation type and a strength drawn uniformly from that type's range
-            perturbation_ids = torch.randint(len(self._cfg["perturbations"]["methods"]), (len(images),)).tolist()
-            unit_strengths = torch.rand(len(images)).tolist()  # in [0, 1), mapped onto each type's range below
-
-            for i, (perturbation_id, unit_strength) in enumerate(zip(perturbation_ids, unit_strengths)):
-                name = self._cfg["perturbations"]["methods"][perturbation_id]
-                low, high = strength_ranges[name]  # this type's range from the config
-                strength = low + (high - low) * unit_strength  # unit draw mapped onto that range
-                perturbed = self._perturb(batch, i, self._cfg["perturbations"]["methods"][perturbation_id], strength)  # (3, H, W) in (-inf, inf), no assumed scale as we may implement a diverse set of perturbations
-                intensity = (perturbed - images[i]).abs().mean().item()  # in [0, inf): some perturbations may leave the perturbed tile outside [0, 1] which can drive the intensity above [0, 1] (not below because we take absolute values)
-                bucket = self._get_bucket_index(intensity)
-                if intensity < coverage["cap"] and kept_counts[perturbation_id][bucket] < bucket_target:  # discard if intensity is above the cap or when bucket full
-                    kept_tiles.append(perturbed)  # (3, H, W) on the device
-                    kept_perturbation_ids.append(perturbation_id)
-                    kept_intensities.append(intensity)
-                    kept_counts[perturbation_id][bucket] += 1
-
-            if batch_index % BUCKET_TABLE_BATCHES == 0:
-                print(f"tries {tries}", flush=True)
-                print("".ljust(12) + "".join(f"bucket {i}".rjust(10) for i in range(num_buckets)), flush=True)
-                for name, counts in zip(self._cfg["perturbations"]["methods"], kept_counts):
-                    print(name.ljust(12) + "".join(f"{100 * count / bucket_target:.0f}%".rjust(10) for count in counts), flush=True)
-                print()
-
-            # stop once even the emptiest (type, bucket) has reached its target, or after max_tries candidates (an unreachable bucket never fills)
-            emptiest = min(min(counts) for counts in kept_counts)
-            if emptiest >= bucket_target or tries >= coverage["max_tries"]:
-                break
-
-        # the first kept tile of each (type, bucket), for the debug plot
-        debug = {name: [None] * num_buckets for name in self._cfg["perturbations"]["methods"]}
-        for tile, perturbation_id, intensity in zip(kept_tiles, kept_perturbation_ids, kept_intensities):
-            bucket = self._get_bucket_index(intensity)
-            name = self._cfg["perturbations"]["methods"][perturbation_id]
-            if debug[name][bucket] is None:
-                # perturbed range is unknown, so clamp to [0, 1]: strong perturbations visually saturate here
-                # instead of byte() wrapping out-of-range values, which is the honest display of a very strong perturbation
-                debug[name][bucket] = {"tile": (tile.clamp(0, 1) * 255).byte().cpu(), "intensity": intensity}  # (3, H, W) uint8
-
-        # forward pass over the kept tiles, in batches of extract.batch_size
+        num_buckets = coverage["buckets"]  # per type
+        kept = {}  # type name to (kept perturbed tiles on the device, their intensities)
+        for name in self._cfg["perturbations"]["methods"]:
+            low, high = self._cfg["perturbations"]["strength_ranges"][name]  # this type's range from the config
+            cap = coverage["cap"][name]  # this type's highest kept intensity
+            loader = DeviceLoader(activation_dataset, self._device, val_indices, num_buckets, shuffle=True)  # one pass over the validation set per type in steps of num_buckets
+            perturbed_tiles, kept_intensities = [], []  # one entry per kept tile of this type, on the device until the forward pass
+            for b, batch in enumerate(loader):
+                images = batch["image"]  # (K, 3, H, W) rgb tiles in [0, 1]
+                pending = set(range(len(images)))  # tiles of this batch still without a kept perturbation
+                filled_buckets = set()  # buckets that already hold a tile of this batch
+                rounds = 0
+                # resample until every tile of the batch has a perturbation in a distinct bucket, so every type keeps the same tiles (= the entire validation set)
+                while len(pending) > 0:
+                    rounds += 1
+                    if rounds % REPORT_EVERY == 0:
+                        print(f"{name} batch {b}: {len(pending)} tiles pending, unfilled buckets {[k for k in range(num_buckets) if k not in filled_buckets]}")
+                    for i in sorted(pending):  # fixed order, so the random draws per tile are reproducible
+                        strength = random.uniform(low, high)  # seeded by set_seeds in run_pipeline
+                        perturbed = self._perturb(batch, i, name, strength)  # (3, H, W) in (-inf, inf), no assumed scale as we may implement a diverse set of perturbations
+                        intensity = (perturbed - images[i]).abs().mean().item()  # in [0, inf): some perturbations may leave the perturbed tile outside [0, 1] which can drive the intensity above [0, 1] (not below because we take absolute values)
+                        bucket = self._get_bucket_index(intensity, cap)
+                        if intensity < cap and bucket not in filled_buckets:
+                            perturbed_tiles.append(perturbed)  # (3, H, W) on the device
+                            kept_intensities.append(intensity)
+                            filled_buckets.add(bucket)
+                            pending.discard(i)
+            kept[name] = (perturbed_tiles, kept_intensities)
+        
+        debug = {}
         hook_storage = {}
         self._model.register_interpretability_hooks(hook_storage)
-        kept_embeddings = []  # one (K, dict_size) CPU tensor per chunk, K = batch_size except the last chunk (the remainder)
-        for start in range(0, len(kept_tiles), self._batch_size):
-            perturbed_batch = torch.stack(kept_tiles[start:start + self._batch_size])  # (K, 3, H, W) the perturbed tiles
-            normalized = (perturbed_batch - self._mean) / self._std  # (K, 3, H, W) the model input
-            hook_storage.clear()  # the hooks hold this dict, so clear it in place
-            with torch.inference_mode():
-                self._model(normalized)
-                cls = hook_storage[layer_name]["cls"]  # (K, 1, C) the CLS group of the kept layer
-                assert cls.shape[1] == 1, f"'cls' has {cls.shape[1]} tokens at {layer_name}, expected 1"
-                cls = cls.squeeze(1)  # (K, C)
-                sae_codes = sae.encode(cls)  # (K, dict_size) on the device
-                kept_embeddings.append(sae_codes.cpu())
+        experiments = {}  # type name to (SAE codes (n_val, dict_size), intensity (n_val,))
+        for name, (perturbed_tiles, kept_intensities) in kept.items():
+            cap = coverage["cap"][name]
+            debug[name] = [None] * num_buckets
+            # the first kept tile of each bucket, for the debug plot
+            for tile, intensity in zip(perturbed_tiles, kept_intensities):
+                bucket = self._get_bucket_index(intensity, cap)
+                if debug[name][bucket] is None:
+                    # perturbed range is unknown, so clamp to [0, 1]: strong perturbations visually saturate here
+                    # instead of byte() wrapping out-of-range values, which is the honest display of a very strong perturbation
+                    debug[name][bucket] = {"tile": (tile.clamp(0, 1) * 255).byte().cpu(), "intensity": intensity}  # (3, H, W) uint8
 
-        # each type's kept tiles against their intensity
-        experiments = {}  # type name to (SAE codes (n_type, dict_size), intensity (n_type,))
-        sae_embeddings = torch.cat(kept_embeddings)  # (N, dict_size) on the CPU
-        intensities = torch.tensor(kept_intensities)  # (N,)
-        perturbation_ids = torch.tensor(kept_perturbation_ids)  # (N,)
-        for i, name in enumerate(self._cfg["perturbations"]["methods"]):
-            in_type = perturbation_ids == i  # (N,) the kept tiles of this type
-            experiments[name] = (sae_embeddings[in_type], intensities[in_type])
+            # forward pass over this type's kept tiles, in batches of extract.batch_size
+            codes = []  # one (K, dict_size) CPU tensor per chunk, K = batch_size except the last chunk (the remainder)
+            for start in range(0, len(perturbed_tiles), self._batch_size):
+                perturbed_batch = torch.stack(perturbed_tiles[start:start + self._batch_size])  # (K, 3, H, W) the perturbed tiles
+                normalized = (perturbed_batch - self._mean) / self._std  # (K, 3, H, W) the model input
+                hook_storage.clear()  # the hooks hold this dict, so clear it in place
+                with torch.inference_mode():
+                    self._model(normalized)
+                    cls = hook_storage[layer_name]["cls"]  # (K, 1, C) the CLS group of the kept layer
+                    assert cls.shape[1] == 1, f"'cls' has {cls.shape[1]} tokens at {layer_name}, expected 1"
+                    cls = cls.squeeze(1)  # (K, C)
+                    sae_codes = sae.encode(cls).cpu()  # (K, dict_size) on the CPU
+                    codes.append(sae_codes)
+            experiments[name] = (torch.cat(codes), torch.tensor(kept_intensities))
         return experiments, debug
 
     # probes the validation tiles for entropy and correctness, then returns the SAE codes of the validation tiles against each probe output
@@ -288,9 +266,10 @@ class ConfidenceSAE:
 
         return perturbed
 
-    # bucket i covers [i * width, (i + 1) * width), e.g. 0.12 sits in bucket_index 2 (when using width 0.05)
-    def _get_bucket_index(self, intensity):
-        return math.floor(intensity / self._cfg["perturbations"]["coverage"]["bucket_width"])
+    # bucket i covers [i * bucket_width, (i + 1) * bucket_width), e.g. with cap 0.2 and 10 buckets, bucket_width is 0.02 so 0.05 sits in bucket 2
+    def _get_bucket_index(self, intensity, cap):
+        bucket_width = cap / self._cfg["perturbations"]["coverage"]["buckets"]
+        return math.floor(intensity / bucket_width)
 
     # -------------------------------------------------------------------------------------------------
     # PLOTTING
@@ -346,7 +325,7 @@ class ConfidenceSAE:
 
         # rows without tiles (probe labels) keep blank bucket cells and only get scatters against their target
         debug = self.results["debug"]
-        num_buckets = round(self._cfg["perturbations"]["coverage"]["cap"] / self._cfg["perturbations"]["coverage"]["bucket_width"])
+        num_buckets = self._cfg["perturbations"]["coverage"]["buckets"]
         figure = Figure(figsize=(2.4 * num_buckets + 6, 2.6 * len(labelling_results)))
         axes = figure.subplots(len(labelling_results), num_buckets + 3, squeeze=False, gridspec_kw={"width_ratios": [1] * num_buckets + [0.3, 1, 1]})
         for row, (name, experiment) in zip(axes, labelling_results.items()):
