@@ -1,9 +1,10 @@
 # Segmentation protocol
 
-The segmentation family trains THUNDER-style MaskTransformer heads on frozen
-dense patch tokens and scores official development validation data with
-THUNDER's current per-image metric. OCELOT is excluded because it is entirely
-TCGA. MoNuSAC is also excluded because its released cohort is TCGA-derived.
+The segmentation family trains adapted THUNDER-style MaskTransformer heads on
+frozen dense patch tokens and scores official development validation data with
+global sqrt-support-weighted foreground F1 (Dice), excluding background class
+`0`. OCELOT is excluded because it is entirely TCGA. MoNuSAC is also excluded
+because its released cohort is TCGA-derived.
 
 ## Development data
 
@@ -41,26 +42,39 @@ and register tokens removed: `model(x)["patches"]` for nanopath models and the
 published `encode_image()` adapter for frozen baselines. This matches THUNDER,
 whose segmentation probe consumes the same final-layer spatial tokens.
 
-Each patch vector is cached as signed int8 with its own fp16 absolute-maximum
-scale and dequantized in decoder batches. This is a storage/runtime device, not
-a learned projection. Labels are kept at source resolution and invalid label
-values are masked.
+Patch tokens are cached in `fp16` (kept on GPU whenever free VRAM leaves at
+least 4 GiB of decoder headroom and streamed from CPU otherwise) and cast to
+`fp32` per decoder batch, avoiding per-token `int8` quantization error from
+outlier channels. Labels are kept at source resolution and invalid label values
+are masked.
 
 ## Decoder and training
 
-Every task uses the same two-layer, eight-head pre-LayerNorm MaskTransformer
-structure as THUNDER: patch projection, learned class tokens, transformer
-blocks, normalized patch/class projections, and cosine mask logits. The
-backbone remains frozen.
+Every task uses a two-layer, eight-head pre-LayerNorm `MaskTransformer`:
+parameter-free `LayerNorm` on the frozen encoder tokens before patch projection,
+learned class tokens, transformer blocks, L2-normalized patch/class projections,
+and cosine mask logits scaled by a learned temperature plus per-class bias
+(replacing THUNDER's `LayerNorm(n_cls)`, which collapses binary logits into a
+`±sign()` step function). The backbone remains frozen.
 
-| Task | Epochs | Adam learning rate | Weight decay | Classes |
-|---|---:|---:|---:|---:|
-| PanNuke | 30 | 1e-3 | 1e-4 | 6 |
-| SegPath epithelial | 9 | 1e-4 | 1e-3 | 2 |
-| SegPath lymphocytes | 21 | 1e-3 | 1e-4 | 2 |
+Every task uses the same fixed step budget (`2,500` target optimizer steps,
+capped at `30` epochs to limit repetition on small datasets, so
+`epochs = min(30, max(1, round(2500 / ceil(N_train / 64))))`), eliminating
+per-dataset epoch tuning:
 
-Batch size is 64 and the objective is THUNDER's multiclass soft Dice loss. The
-fixed final epoch is scored once; validation never selects a checkpoint,
+| Task | Epochs | Steps | AdamW learning rate | Weight decay | Classes |
+|---|---:|---:|---:|---:|---:|
+| PanNuke | 30 | 1,260 | 1e-3 | 1e-2 | 6 |
+| SegPath epithelial | 5 | 2,560 | 1e-3 | 1e-2 | 2 |
+| SegPath lymphocytes | 8 | 2,616 | 1e-3 | 1e-2 | 2 |
+
+Batch size is 64, optimized with `AdamW` (decoupled weight decay `1e-2`; no
+decay on scalar/1D params or `cls_emb`), a `10%` linear step warmup followed by
+cosine decay to `0`, and gradient clipping at `1.0`. The objective is masked
+cross-entropy plus batch-level foreground Soft-Dice (`c >= 1`) averaged over
+classes present in the batch, preventing both all-background gradient death on
+sparse foreground tasks and absent-class suppression on rare classes.
+The fixed final epoch is scored once; validation never selects a checkpoint,
 learning rate, or decay. Decoder initialization and training use seed 0. Only
 decoder attention is forced through PyTorch's deterministic math SDPA kernel;
 the frozen backbone retains its ordinary inference path.
@@ -73,24 +87,27 @@ ordering proxy and exceeded or eroded the runtime margin.
 
 ## Metric
 
-For every validation image and every class, compute pixel counts `TP`, `FP`, and
-`FN`. A class is present when `TP + FP + FN > 0`; absent classes do not enter
-that image's class mean.
+Pixel counts `TP_c`, `FP_c`, and `FN_c` over valid pixels (`label != -1`) are
+summed globally across all validation images for each foreground class
+`c = 1 .. C - 1` (excluding background `c = 0`), then divided once per class
+and combined with square-root support weights `w_c ∝ sqrt(TP_c + FN_c)`:
 
 ```text
-F1_c      = 2 TP / (2 TP + FP + FN)
-Jaccard_c = TP / (TP + FP + FN)
-image metric = mean over present classes
+F1_c      = 2 * sum(TP_c) / (2 * sum(TP_c) + sum(FP_c) + sum(FN_c))
+Jaccard_c = sum(TP_c) / (sum(TP_c) + sum(FP_c) + sum(FN_c))
+w_c       = sqrt(sum(TP_c + FN_c)) / sum_k sqrt(sum(TP_k + FN_k))
+task F1   = sum_c w_c * F1_c
 ```
 
-Each image receives its valid-pixel count as a base weight. To reproduce
-THUNDER's background-only balancing, every image containing foreground is
-additionally multiplied by
-`max(1, 16 * fraction_of_validation_images_that_are_background_only)`. The
-task result is the weighted mean over images. Macro-F1 is scored;
-macro-Jaccard is retained only as a diagnostic. `seg_mean_f1` is the unweighted
-mean of the three task F1 values.
+Excluding background removes the all-blank floor (predicting all zeros scores
+exact `0.0`), global summation eliminates per-image `0/0` empty-tile
+discontinuities and THUNDER's `16x` tile reweighting, and `sqrt`-support
+weighting reduces to ordinary foreground F1 on binary tasks while preventing
+ultra-rare classes (such as PanNuke dead nuclei at `0.06%` of pixels) from
+dominating multiclass variance. Support-weighted foreground F1 is scored;
+support-weighted Jaccard and unweighted per-class foreground F1 are retained as
+diagnostics. `seg_mean_f1` is the unweighted mean of the three task F1 values.
 
-The panel uses two exact current THUNDER tasks, the same current metric, and
-PanNuke as a mixed-source diversity task. See [validation.md](validation.md)
-for the observed ordering fidelity and its remaining limitations.
+The panel uses two exact THUNDER SegPath tasks and PanNuke as a mixed-source
+diversity task. See [validation.md](validation.md) for historical protocol-v2
+ordering fidelity and remaining limitations.

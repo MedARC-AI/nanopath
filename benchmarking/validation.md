@@ -14,7 +14,8 @@ outcomes.
 The records below were measured under protocol v2, whose robustness probe read
 CLS concatenated with the mean patch token and whose final score weighted the
 six families 30/15/17.5/15/7.5/15. They have not been repeated for v3's CLS-only
-robustness readout and weights.
+robustness readout and weights or the v4 segmentation changes (see
+[segmentation.md](segmentation.md)).
 
 The selected THUNDER manifest SHA-256 is
 `fc9a92587f78078c1d3c880f95a795ff229affb61c67de1a7886221dc99a0b8b`.
@@ -57,8 +58,9 @@ embeddings:
 | Fold-standardized CoxNet protocol | verified |
 | CRoMa `m=5` sample margins | maximum difference from upstream 1.06e-11 across 58 checks |
 
-Segmentation additionally uses the same present-class per-image F1/Jaccard and
-foreground/background image weighting as the pinned official THUNDER harness.
+Under protocols v2/v3, segmentation additionally used the same present-class
+per-image F1/Jaccard and foreground/background image weighting as the pinned
+official THUNDER harness.
 
 ### CRoMa revision audit (2026-09-05)
 
