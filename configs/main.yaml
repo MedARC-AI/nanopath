@@ -131,7 +131,7 @@ interpret:
     stratify: # sampler field per dataset, shared by the cached methods
       pathorob_camelyon: biological_class
       ucla_lung: progression
-  methods: [confidence_sae]
+  methods: [relax]
   cka:
     max_samples: 10000 # random subset of the extracted examples (at most this many); the tables are n x n
   linear_probe:
@@ -164,12 +164,13 @@ interpret:
       pathorob_camelyon: biological_class
       ucla_lung: progression
   relax:
-    num_masks: 3000  # random masks per image (the paper picks 3000)
+    num_masks: 10000
     mask_batch_size: 256
     num_images: 20  # tiles evenly spaced through the dataset 
     grid_side_length: 7 # initial mask size (used for sampling)
     visible_probability: 0.5  # probability that a mask pixel is visible 
     uncertainty_threshold_scale: 1.0  # gamma of U-RELAX: the importance is kept where the uncertainty is below gamma times its median
+    patch_tokens: false  # also analyse the CLS token with all patch tokens added, on the same masks (one more dashboard row per image); false: CLS alone
   tsne:
     num_tiles: 5000  # tiles evenly spaced through the extraction (a fixed stride, no randomness)
     perplexity: 10  # roughly the number of neighbours each point considers; the paper finds 5 to 50 robust

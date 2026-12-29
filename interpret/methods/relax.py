@@ -52,9 +52,9 @@ class RELAX:
             masks[mask_index, :, :, :] = random_crop(upscaled[mask_index, :, :, :])  # (1, H, W)
         return masks
 
-    # The final embedding of a batch of normalised images: the CLS token and all patch tokens of the model output, concatenated into one vector per image, so that a strongly masked patch
+    # The final embedding of a batch of normalised images: the CLS token, or with relax.patch_tokens also all patch tokens concatenated into one vector per image, so that a strongly masked patch
     # shows up in the similarity. The registers are left out.
-    def _embed(self, input_images):  # (batch, 3, H, W) -> (batch, C + num_patches * C)
+    def _embed(self, input_images):  # (batch, 3, H, W) -> (batch, C) or (batch, C + num_patches * C)
         outputs = self._model(input_images)
         if not isinstance(outputs, dict) or "cls" not in outputs or "patches" not in outputs:
             raise AttributeError("model forward() must return a dict with 'cls' and 'patches' (see interpret/README.md)")
@@ -64,7 +64,7 @@ class RELAX:
         num_patches = patch_tokens.shape[1]
         channel_dim = patch_tokens.shape[2]
         flat_patch_tokens = patch_tokens.reshape(batch_size, num_patches * channel_dim)  # (batch, num_patches * C), the token and channel dimensions are collapsed here
-        return torch.cat([cls_token, flat_patch_tokens], dim=1)
+        return torch.cat([cls_token, flat_patch_tokens], dim=1) if self._cfg["patch_tokens"] else cls_token
 
     # For every image: draw the masks, embed the unmasked and the masked images, score every mask (pass 1), then compute the three maps from the stored masks and scores (pass 2).
     def run(self):
@@ -72,7 +72,7 @@ class RELAX:
         mask_batch_size = self._cfg["mask_batch_size"]
         uncertainty_threshold_scale = self._cfg["uncertainty_threshold_scale"]  # gamma of U-RELAX
 
-        maps_per_image = {}  # {image index: {"image", "importance", "uncertainty", "thresholded_importance"}}, (3, H, W) and (H, W) CPU tensors
+        maps_per_image = {}  # {image index: {"image", "importance", "uncertainty", "thresholded_importance", "scores", "visibility"}}, (3, H, W), (H, W) and (num_masks,) CPU tensors
         with torch.inference_mode():
             for image_index in tqdm(self._image_indices, desc="RELAX"):
                 # the image as the extraction prepares it: the tile in [0, 1] (shown in the figure) and the normalised model input, the last tensor before the model, which the masks act on
@@ -104,14 +104,14 @@ class RELAX:
                     scores_per_batch.append(chunk_scores)
                 scores = torch.cat(scores_per_batch, dim=0)  # (num_masks,)
 
-                # importance (RELAX Eq. 2): per pixel, the mean over the masks of the score times the mask value
+                # importance 
                 # remove the single channel of the masks
                 mask_values = masks.squeeze(1)  # (num_masks, H, W), the singleton channel dimension removed
                 scores_per_mask = scores.view(num_masks, 1, 1)  # (num_masks, 1, 1), reshape for the broadcast in the next line
                 weighted_scores = scores_per_mask * mask_values  # (num_masks, H, W)
                 importance = weighted_scores.sum(dim=0) / num_masks  # (H, W), the masks are collapsed here
 
-                # uncertainty (RELAX Eq. 9): per pixel, the mean over the masks of the squared deviation of the score from the importance, times the mask value
+                # uncertainty 
                 deviations = scores_per_mask - importance  # (num_masks, H, W)
                 squared_deviations = deviations.square()
                 weighted_squared_deviations = squared_deviations * mask_values
@@ -130,6 +130,8 @@ class RELAX:
                     "importance": importance.cpu(),
                     "uncertainty": uncertainty.cpu(),
                     "thresholded_importance": thresholded_importance.cpu(),
+                    "scores": scores.cpu(),
+                    "visibility": masks.mean(dim=(1, 2, 3)).cpu(),  # the mean visible fraction of every mask
                 }
 
         self.results = {"image_indices": self._image_indices, "maps": maps_per_image, "example_masks": example_masks}  # the outputs of the method (the settings are in the config.json of the run)
@@ -157,6 +159,14 @@ class RELAX:
             for axis in axes:
                 axis.axis("off")
             figures[f"image_{image_index}"] = figure
+
+            debug = Figure(figsize=(10, 4))
+            debug_axes = debug.subplots(1, 2)
+            debug_axes[0].hist(maps["scores"].numpy(), bins=50)
+            debug_axes[0].set_title("similarity scores per mask")
+            debug_axes[1].hist(maps["visibility"].numpy(), bins=50)
+            debug_axes[1].set_title("mask visibility per mask")
+            figures[f"debug_image_{image_index}"] = debug
 
         figure = Figure(figsize=(10, 8))
         axes = figure.subplots(4, 5)
