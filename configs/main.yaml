@@ -116,7 +116,7 @@ probe:
 
 # interpretability module, see interpret/README.md
 interpret:
-  seed: 43 # the one seed: samplers and all random number generators
+  seed: 42 # the one seed: samplers and all random number generators
   checkpoint_path: null  # required at invocation time; model to be evaluated in interpret
   baseline_checkpoint_path: null  # optional at invocation time; when given, the untrained model is analyzed too and shown beside the trained one
   activation_cache_dir: null  # required at invocation time; extracted activations are stored under data/<hash>

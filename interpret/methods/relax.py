@@ -4,7 +4,9 @@
 import numpy as np
 import torch
 import torch.nn.functional as F
+from matplotlib.cbook import get_sample_data
 from matplotlib.figure import Figure
+from PIL import Image
 from torchvision import transforms
 from tqdm import tqdm
 
@@ -23,6 +25,8 @@ class RELAX:
         num_images = method_cfg["num_images"]
         assert num_images <= len(dataset), f"relax.num_images is {num_images}, but the dataset has only {len(dataset)} images"
         self._image_indices = strided_indices(len(dataset), num_images)
+        # natural photos bundled with matplotlib, analysed after the dataset tiles as a sanity check
+        self._baseline_images = {name: Image.open(get_sample_data(name, asfileobj=False)).convert("RGB") for name in ("grace_hopper.jpg", "Minduka_Present_Blue_Pack.png", "logo2.png")}
 
         self.results = None
 
@@ -85,90 +89,88 @@ class RELAX:
 
         return importance, uncertainty_numerator / (mask_weight_sum - 1).clamp_min(1e-8)
 
-    # For every image: draw the masks, embed the unmasked and the masked images, score every mask (pass 1), then compute the three maps from the stored masks and scores (pass 2).
-    def run(self):
+    def _analyse(self, image):  
         num_masks = self._cfg["num_masks"]
         mask_batch_size = self._cfg["mask_batch_size"]
         uncertainty_threshold_scale = self._cfg["uncertainty_threshold_scale"]  # gamma of U-RELAX
 
-        maps_per_image = {}  # {image index: {"image", "importance", "uncertainty", "thresholded_importance", "scores", "visibility"}}, (3, H, W), (H, W) and (num_masks,) CPU tensors
-        with torch.inference_mode():
-            for image_index in tqdm(self._image_indices, desc="RELAX"):
-                # the image as the extraction prepares it: the tile in [0, 1] (shown in the figure) and the normalised model input, the last tensor before the model, which the masks act on
-                # so that the shift of the input distribution stays minimal
-                image, _ = self._dataset[image_index]  # (PIL image, metadata), the metadata is not needed
-                transformed = self._transform(image)
-                # rgb image is only used for the final plots (but not for the RELAX computation)
-                rgb_image = transformed[0]  # (3, H, W) in [0, 1]
-                normalized_tile = transformed[1]  # (3, H, W)
-                normalized_image = normalized_tile.unsqueeze(0)  # (1, 3, H, W), a batch of one
-                image_height = normalized_image.shape[2]  
-                image_width = normalized_image.shape[3]
+        # the image as the extraction prepares it: the tile in [0, 1] (shown in the figure) and the normalised model input, the last tensor before the model, which the masks act on
+        # so that the shift of the input distribution stays minimal
+        transformed = self._transform(image)
+        # rgb image is only used for the final plots (but not for the RELAX computation)
+        rgb_image = transformed[0]  # (3, H, W) in [0, 1]
+        normalized_tile = transformed[1]  # (3, H, W)
+        normalized_image = normalized_tile.unsqueeze(0)  # (1, 3, H, W), a batch of one
+        image_height = normalized_image.shape[2]
+        image_width = normalized_image.shape[3]
 
-                # masks: drawn from the generators seeded once in main() (the seeding policy in interpret.py)
-                masks = self._draw_masks(num_masks, image_height, image_width)
-                assert masks.shape == (num_masks, 1, image_height, image_width)
+        # masks: drawn from the generators seeded once in main() (the seeding policy in interpret.py)
+        masks = self._draw_masks(num_masks, image_height, image_width)
+        assert masks.shape == (num_masks, 1, image_height, image_width)
 
-                # the score of every mask, the cosine similarity between the embeddings of the unmasked and the masked image; the masks go through the model in chunks of mask_batch_size to bound the GPU memory
-                unmasked_embedding = self._embed(normalized_image)  # (1, D)
-                scores_per_batch = []
-                for chunk_start in range(0, num_masks, mask_batch_size):
-                    chunk_masks = masks[chunk_start:chunk_start + mask_batch_size, :, :, :]  # (chunk, 1, H, W)
-                    # * is element wise multiplication, on the NORMALISED image: in the space of the normlaized images 0 represents the dataset-mean colour of the training config (about 0.485, 0.456, 0.406), 
-                    # not black, so in pixel space a mask value m turns a pixel x into mean + m * (x - mean), a cross-fade from the pixel (m = 1) to the mean colour (m = 0)
-                    masked_images = normalized_image * chunk_masks  # (chunk, 3, H, W): one mask for the three channels, a hidden pixel becomes 0, the dataset-mean colour
-                    masked_embeddings = self._embed(masked_images)  # (chunk, D)
-                    assert masked_embeddings.shape == (chunk_masks.shape[0], unmasked_embedding.shape[1])
-                    chunk_scores = F.cosine_similarity(unmasked_embedding, masked_embeddings, dim=1)  # (chunk,), the unmasked embedding is broadcast over the chunk
-                    scores_per_batch.append(chunk_scores)
-                scores = torch.cat(scores_per_batch, dim=0)  # (num_masks,)
+        # the score of every mask, the cosine similarity between the embeddings of the unmasked and the masked image; the masks go through the model in chunks of mask_batch_size to bound the GPU memory
+        unmasked_embedding = self._embed(normalized_image)  # (1, D)
+        scores_per_batch = []
+        for chunk_start in range(0, num_masks, mask_batch_size):
+            chunk_masks = masks[chunk_start:chunk_start + mask_batch_size, :, :, :]  # (chunk, 1, H, W)
+            # * is element wise multiplication, on the NORMALISED image: in the space of the normlaized images 0 represents the dataset-mean colour of the training config (about 0.485, 0.456, 0.406),
+            # not black, so in pixel space a mask value m turns a pixel x into mean + m * (x - mean), a cross-fade from the pixel (m = 1) to the mean colour (m = 0)
+            masked_images = normalized_image * chunk_masks  # (chunk, 3, H, W): one mask for the three channels, a hidden pixel becomes 0, the dataset-mean colour
+            masked_embeddings = self._embed(masked_images)  # (chunk, D)
+            assert masked_embeddings.shape == (chunk_masks.shape[0], unmasked_embedding.shape[1])
+            chunk_scores = F.cosine_similarity(unmasked_embedding, masked_embeddings, dim=1)  # (chunk,), the unmasked embedding is broadcast over the chunk
+            scores_per_batch.append(chunk_scores)
+        scores = torch.cat(scores_per_batch, dim=0)  # (num_masks,)
 
-                if self._cfg["one_pass"]:
-                    importance, uncertainty = self.relax_one_pass(scores, masks)
-                else:
-                    # importance 
-                    # remove the single channel of the masks
-                    mask_values = masks.squeeze(1)  # (num_masks, H, W), the singleton channel dimension removed
-                    scores_per_mask = scores.view(num_masks, 1, 1)  # (num_masks, 1, 1), reshape for the broadcast in the next line
-                    weighted_scores = scores_per_mask * mask_values  # (num_masks, H, W)
-                    importance = weighted_scores.sum(dim=0) / num_masks  # (H, W), the masks are collapsed here
+        if self._cfg["one_pass"]:
+            importance, uncertainty = self.relax_one_pass(scores, masks)
+        else:
+            # importance
+            # remove the single channel of the masks
+            mask_values = masks.squeeze(1)  # (num_masks, H, W), the singleton channel dimension removed
+            scores_per_mask = scores.view(num_masks, 1, 1)  # (num_masks, 1, 1), reshape for the broadcast in the next line
+            weighted_scores = scores_per_mask * mask_values  # (num_masks, H, W)
+            importance = weighted_scores.sum(dim=0) / num_masks  # (H, W), the masks are collapsed here
 
-                    # uncertainty 
-                    deviations = scores_per_mask - importance  # (num_masks, H, W)
-                    squared_deviations = deviations.square()
-                    weighted_squared_deviations = squared_deviations * mask_values
-                    uncertainty = weighted_squared_deviations.sum(dim=0) / num_masks  # (H, W), the masks are collapsed here
+            # uncertainty
+            deviations = scores_per_mask - importance  # (num_masks, H, W)
+            squared_deviations = deviations.square()
+            weighted_squared_deviations = squared_deviations * mask_values
+            uncertainty = weighted_squared_deviations.sum(dim=0) / num_masks  # (H, W), the masks are collapsed here
 
-                # thresholded importance (U-RELAX): the importance only where the uncertainty is below gamma times its median, 0 elsewhere
-                uncertainty_threshold = uncertainty_threshold_scale * uncertainty.median()
-                is_certain = uncertainty < uncertainty_threshold  # (H, W) booleans
-                thresholded_importance = importance * is_certain
+        # thresholded importance (U-RELAX): the importance only where the uncertainty is below gamma times its median, 0 elsewhere
+        uncertainty_threshold = uncertainty_threshold_scale * uncertainty.median()
+        is_certain = uncertainty < uncertainty_threshold  # (H, W) booleans
+        thresholded_importance = importance * is_certain
 
-                if image_index == self._image_indices[0]:
-                    example_masks = masks[:20, 0].cpu()
+        return {
+            "image": rgb_image.cpu(),
+            "importance": importance.cpu(),
+            "uncertainty": uncertainty.cpu(),
+            "thresholded_importance": thresholded_importance.cpu(),
+            "scores": scores.cpu(),
+            "visibility": masks.mean(dim=(1, 2, 3)).cpu(),  # the mean visible fraction of every mask
+            "example_masks": masks[:20, 0].cpu(),  # the first 20 masks, for the debug plot of the masks
+        }
 
-                maps_per_image[image_index] = {
-                    "image": rgb_image.cpu(),
-                    "importance": importance.cpu(),
-                    "uncertainty": uncertainty.cpu(),
-                    "thresholded_importance": thresholded_importance.cpu(),
-                    "scores": scores.cpu(),
-                    "visibility": masks.mean(dim=(1, 2, 3)).cpu(),  # the mean visible fraction of every mask
-                }
-
-        self.results = {"image_indices": self._image_indices, "maps": maps_per_image, "example_masks": example_masks}  # the outputs of the method (the settings are in the config.json of the run)
+    def run(self):
+        baseline_maps = {name: self._analyse(image) for name, image in self._baseline_images.items()}
+        maps_per_image = {image_index: self._analyse(self._dataset[image_index][0]) for image_index in tqdm(self._image_indices, desc="RELAX")}
+        example_masks = maps_per_image[self._image_indices[0]]["example_masks"]
+        self.results = {"image_indices": self._image_indices, "maps": maps_per_image, "baseline_maps": baseline_maps, "example_masks": example_masks}  # the outputs of the method (the settings are in the config.json of the run)
 
     # One figure per analysed image: the input, then the importance, the uncertainty and the thresholded importance as heat maps (cold = low, warm = high) over the input at half opacity,
     # each with its own colour bar. In the thresholded map only the certain pixels are coloured. Returns {file name: figure}.
     def plot(self):
         figures = {}
-        for image_index in self.results["image_indices"]:
-            maps = self.results["maps"][image_index]
+        analysed = [(f"image_{image_index}", f"debug_image_{image_index}", maps) for image_index, maps in self.results["maps"].items()]
+        analysed += [(f"debug_baseline_{name}", f"debug_baseline_hist_{name}", maps) for name, maps in self.results["baseline_maps"].items()]
+        for name, hist_name, maps in analysed:
             image_channels_last = maps["image"].permute(1, 2, 0).numpy()  # (H, W, 3)
             figure = Figure(figsize=(18, 4))
             axes = figure.subplots(1, 4, gridspec_kw={"wspace": 0.35})
             axes[0].imshow(image_channels_last)
-            axes[0].set_title(f"image {image_index}")
+            axes[0].set_title(name)
             for axis, map_name in zip(axes[1:], ("importance", "uncertainty", "thresholded_importance")):
                 values = maps[map_name].numpy()
                 if map_name == "thresholded_importance":
@@ -180,7 +182,7 @@ class RELAX:
                 axis.set_title(map_name.replace("_", " "))
             for axis in axes:
                 axis.axis("off")
-            figures[f"image_{image_index}"] = figure
+            figures[name] = figure
 
             debug = Figure(figsize=(10, 4))
             debug_axes = debug.subplots(1, 2)
@@ -188,7 +190,7 @@ class RELAX:
             debug_axes[0].set_title("similarity scores per mask")
             debug_axes[1].hist(maps["visibility"].numpy(), bins=50)
             debug_axes[1].set_title("mask visibility per mask")
-            figures[f"debug_image_{image_index}"] = debug
+            figures[hist_name] = debug
 
         figure = Figure(figsize=(10, 8))
         axes = figure.subplots(4, 5)
