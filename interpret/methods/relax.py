@@ -151,7 +151,7 @@ class RELAX:
             "uncertainty": uncertainty.cpu(),
             "thresholded_importance": thresholded_importance.cpu(),
             "scores": scores.cpu(),
-            "visibility": masks.mean(dim=(1, 2, 3)).cpu(),  # the mean visible fraction of every mask
+            "visibility": masks.mean(dim=(0, 1)).cpu(),  # (H, W) - average visibility per pixel across masks
             "example_masks": masks[:20, 0].cpu(),  # the first 20 masks, for the debug plot of the masks
         }
 
