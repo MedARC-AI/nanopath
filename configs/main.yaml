@@ -122,7 +122,7 @@ interpret:
   activation_cache_dir: null  # required at invocation time; extracted activations are stored under data/<hash>
   results_dir: null  # required at invocation time; analysis results are stored here
   model_weights: model_ema # checkpoint key: model_ema (teacher) or model (student)
-  datasets: [pathorob_camelyon, ucla_lung] # toggles: a dataset is analyzed only if listed
+  datasets: [pathorob_camelyon] # toggles: a dataset is analyzed only if listed
   extract:
     num_samples: 20000 # stratified subsample of the dataset (smoke: set to 100)
     batch_size: 512
@@ -171,6 +171,7 @@ interpret:
     visible_probability: 0.5  # probability that a mask pixel is visible 
     uncertainty_threshold_scale: 1.0  # gamma of U-RELAX: the importance is kept where the uncertainty is below gamma times its median
     patch_tokens: false  # also analyse the CLS token with all patch tokens added, on the same masks (one more dashboard row per image); false: CLS alone
+    one_pass: true  # importance and uncertainty as a streaming pass over the masks (true) or as batch sums (false)
   tsne:
     num_tiles: 5000  # tiles evenly spaced through the extraction (a fixed stride, no randomness)
     perplexity: 10  # roughly the number of neighbours each point considers; the paper finds 5 to 50 robust

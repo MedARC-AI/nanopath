@@ -65,6 +65,25 @@ class RELAX:
         channel_dim = patch_tokens.shape[2]
         flat_patch_tokens = patch_tokens.reshape(batch_size, num_patches * channel_dim)  # (batch, num_patches * C), the token and channel dimensions are collapsed here
         return torch.cat([cls_token, flat_patch_tokens], dim=1) if self._cfg["patch_tokens"] else cls_token
+    
+    # compute RELAX importance and uncertainty via Sec. 3.4 / Algorithm 1.
+    def relax_one_pass(
+        self,
+        scores,  # (num_masks,)
+        masks,   # (num_masks, 1, H, W)
+    ):  # returns (importance: (H, W), uncertainty: (H, W))
+        masks = masks.squeeze(1)
+        mask_weight_sum = torch.full_like(masks[0], 1e-8)  # fill with eps so that division cant produce nan
+        importance = torch.zeros_like(mask_weight_sum)
+        uncertainty_numerator = torch.zeros_like(mask_weight_sum)
+
+        for score, mask in zip(scores, masks, strict=True):  # each iteration updates all pixels of the 2D array (we step through the masks)
+            mask_weight_sum += mask
+            delta = score - importance
+            importance += mask * delta / mask_weight_sum
+            uncertainty_numerator += mask * delta * (score - importance)
+
+        return importance, uncertainty_numerator / (mask_weight_sum - 1).clamp_min(1e-8)
 
     # For every image: draw the masks, embed the unmasked and the masked images, score every mask (pass 1), then compute the three maps from the stored masks and scores (pass 2).
     def run(self):
@@ -104,18 +123,21 @@ class RELAX:
                     scores_per_batch.append(chunk_scores)
                 scores = torch.cat(scores_per_batch, dim=0)  # (num_masks,)
 
-                # importance 
-                # remove the single channel of the masks
-                mask_values = masks.squeeze(1)  # (num_masks, H, W), the singleton channel dimension removed
-                scores_per_mask = scores.view(num_masks, 1, 1)  # (num_masks, 1, 1), reshape for the broadcast in the next line
-                weighted_scores = scores_per_mask * mask_values  # (num_masks, H, W)
-                importance = weighted_scores.sum(dim=0) / num_masks  # (H, W), the masks are collapsed here
+                if self._cfg["one_pass"]:
+                    importance, uncertainty = self.relax_one_pass(scores, masks)
+                else:
+                    # importance 
+                    # remove the single channel of the masks
+                    mask_values = masks.squeeze(1)  # (num_masks, H, W), the singleton channel dimension removed
+                    scores_per_mask = scores.view(num_masks, 1, 1)  # (num_masks, 1, 1), reshape for the broadcast in the next line
+                    weighted_scores = scores_per_mask * mask_values  # (num_masks, H, W)
+                    importance = weighted_scores.sum(dim=0) / num_masks  # (H, W), the masks are collapsed here
 
-                # uncertainty 
-                deviations = scores_per_mask - importance  # (num_masks, H, W)
-                squared_deviations = deviations.square()
-                weighted_squared_deviations = squared_deviations * mask_values
-                uncertainty = weighted_squared_deviations.sum(dim=0) / num_masks  # (H, W), the masks are collapsed here
+                    # uncertainty 
+                    deviations = scores_per_mask - importance  # (num_masks, H, W)
+                    squared_deviations = deviations.square()
+                    weighted_squared_deviations = squared_deviations * mask_values
+                    uncertainty = weighted_squared_deviations.sum(dim=0) / num_masks  # (H, W), the masks are collapsed here
 
                 # thresholded importance (U-RELAX): the importance only where the uncertainty is below gamma times its median, 0 elsewhere
                 uncertainty_threshold = uncertainty_threshold_scale * uncertainty.median()
