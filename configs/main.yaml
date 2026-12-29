@@ -164,8 +164,8 @@ interpret:
       pathorob_camelyon: biological_class
       ucla_lung: progression
   relax:
-    num_masks: 10000
-    mask_batch_size: 128
+    num_masks: 50000
+    mask_batch_size: 512
     num_images: 20  # tiles evenly spaced through the dataset 
     grid_side_length: 7 # initial mask size (used for sampling)
     visible_probability: 0.5  # probability that a mask pixel is visible 
