@@ -161,7 +161,7 @@ def _render_method_plots(results_dir, method_name, results=None, prefix="plot"):
     headline_plots, debug_plots = "", ""
     method_dir = results_dir / method_name
     if method_dir.exists():
-        for plot_path in sorted(method_dir.glob("*.png")):
+        for plot_path in sorted(method_dir.glob("*.png"), key=lambda path: (path.name.startswith("debug_baseline_"), path.name)):  # baseline maps last, below the histograms
             encoded = encode_image_base64(plot_path.read_bytes())
             img = f"<img src='data:image/png;base64,{encoded}' alt='{plot_path.stem}'>"
             if plot_path.name.startswith("debug_"):

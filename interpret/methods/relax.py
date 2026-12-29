@@ -1,10 +1,11 @@
 # interpret/methods/relax.py: RELAX: which regions of an image its final embedding depends on, measured by how similar the embeddings of randomly masked copies of the image stay (the question: README.md).
 # Implements the equations of Wickstrøm et al. (RELAX, Eq. 2 and 9) with the masks of RISE (Petsiuk et al.), and makes one figure per analysed image: the input, the importance, the uncertainty and the thresholded importance.
 
+from pathlib import Path
+
 import numpy as np
 import torch
 import torch.nn.functional as F
-from matplotlib.cbook import get_sample_data
 from matplotlib.figure import Figure
 from PIL import Image
 from torchvision import transforms
@@ -25,8 +26,8 @@ class RELAX:
         num_images = method_cfg["num_images"]
         assert num_images <= len(dataset), f"relax.num_images is {num_images}, but the dataset has only {len(dataset)} images"
         self._image_indices = strided_indices(len(dataset), num_images)
-        # natural photos bundled with matplotlib, analysed after the dataset tiles as a sanity check
-        self._baseline_images = {name: Image.open(get_sample_data(name, asfileobj=False)).convert("RGB") for name in ("grace_hopper.jpg", "Minduka_Present_Blue_Pack.png", "logo2.png")}
+        # sanity-check photos shipped in interpret/debug_data/relax, analysed after the dataset tiles
+        self._baseline_images = {path.stem: Image.open(path).convert("RGB") for path in sorted((Path(__file__).resolve().parents[1] / "debug_data" / "relax").glob("*.JPEG"))}
 
         self.results = None
 
@@ -164,8 +165,8 @@ class RELAX:
     # each with its own colour bar. In the thresholded map only the certain pixels are coloured. Returns {file name: figure}.
     def plot(self):
         figures = {}
-        analysed = [(f"image_{image_index}", f"debug_image_{image_index}", maps) for image_index, maps in self.results["maps"].items()]
-        analysed += [(f"debug_baseline_{name}", f"debug_baseline_hist_{name}", maps) for name, maps in self.results["baseline_maps"].items()]
+        analysed = [(f"image_{image_index}", f"debug_hist_image_{image_index}", maps) for image_index, maps in self.results["maps"].items()]
+        analysed += [(f"debug_baseline_{name}", f"debug_hist_baseline_{name}", maps) for name, maps in self.results["baseline_maps"].items()]
         for name, hist_name, maps in analysed:
             image_channels_last = maps["image"].permute(1, 2, 0).numpy()  # (H, W, 3)
             figure = Figure(figsize=(18, 4))
