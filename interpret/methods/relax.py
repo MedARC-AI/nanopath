@@ -89,7 +89,8 @@ class RELAX:
 
         return importance, uncertainty_numerator / (mask_weight_sum - 1).clamp_min(1e-8)
 
-    def _analyse(self, image):  
+    @torch.inference_mode()  # no autograd graph over the masked forward passes, which would otherwise keep every activation of every chunk in GPU memory
+    def _analyse(self, image):
         num_masks = self._cfg["num_masks"]
         mask_batch_size = self._cfg["mask_batch_size"]
         uncertainty_threshold_scale = self._cfg["uncertainty_threshold_scale"]  # gamma of U-RELAX
