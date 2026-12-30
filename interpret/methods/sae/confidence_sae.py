@@ -17,7 +17,7 @@ from torchvision.transforms.functional import gaussian_blur
 from interpret.data import DeviceLoader
 from interpret.methods.sae.sae_utils import label_concepts, split_tiles, train_sae
 
-REPORT_EVERY = 100  # candidate-loop rounds between progress prints of unfilled buckets
+MAX_ROUNDS = 1000  # candidate-loop rounds before a batch's unfilled tiles are skipped
 
 class ConfidenceSAE:
     def __init__(self, activation_datasets, model, device, data_cfg, seed, method_cfg, batch_size, dataset_name, results_dir, wandb_dir):
@@ -104,10 +104,8 @@ class ConfidenceSAE:
                 filled_buckets = set()  # buckets that already hold a tile of this batch
                 rounds = 0
                 # resample until every tile of the batch has a perturbation in a distinct bucket, so every type keeps the same tiles (= all the given tiles)
-                while len(pending) > 0:
+                while len(pending) > 0 and rounds < MAX_ROUNDS:
                     rounds += 1
-                    if rounds % REPORT_EVERY == 0:
-                        print(f"{name} batch {b}: {len(pending)} tiles pending, unfilled buckets {[k for k in range(num_buckets) if k not in filled_buckets]}")
                     for i in sorted(pending):  # fixed order, so the random draws per tile are reproducible
                         strength = random.uniform(low, high)  # seeded by set_seeds in run_pipeline
                         perturbed = self._perturb(batch, i, name, strength)  # (3, H, W) in (-inf, inf), no assumed scale as we may implement a diverse set of perturbations
@@ -118,6 +116,7 @@ class ConfidenceSAE:
                             kept_intensities.append(intensity)
                             filled_buckets.add(bucket)
                             pending.discard(i)
+                if pending: print(f"{name} batch {b}: skipped {len(pending)} tiles after {MAX_ROUNDS} rounds")
             kept[name] = (perturbed_tiles, kept_intensities)
         
         debug = {}
