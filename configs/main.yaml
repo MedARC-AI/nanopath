@@ -164,7 +164,7 @@ interpret:
       pathorob_camelyon: biological_class
       ucla_lung: progression
   relax:
-    num_masks: 20000
+    num_masks: 10000
     mask_batch_size: 256
     num_images: 20  # tiles evenly spaced through the dataset 
     grid_side_length: 7 # initial mask size (used for sampling)
