@@ -17,7 +17,7 @@ from torchvision.transforms.functional import gaussian_blur
 from interpret.data import DeviceLoader
 from interpret.methods.sae.sae_utils import label_concepts, split_tiles, train_sae
 
-REPORT_EVERY = 50  # candidate-loop rounds between progress prints of unfilled buckets
+REPORT_EVERY = 1000  # candidate-loop rounds between progress prints of unfilled buckets
 
 class ConfidenceSAE:
     def __init__(self, activation_datasets, model, device, data_cfg, seed, method_cfg, batch_size, dataset_name, results_dir, wandb_dir):
