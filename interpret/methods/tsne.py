@@ -1,4 +1,4 @@
-# interpret/methods/tsne.py: t-SNE maps of every layer: the CLS and the patch-mean vectors of a fixed set of tiles embedded in 2-D, one figure per label (the question: README.md).
+# interpret/methods/tsne.py: t-SNE maps of every layer: the CLS and the patch-mean vectors of a fixed set of tiles embedded in 2-D, one figure per label (README.md).
 # Uses sklearn's t-SNE (van der Maaten & Hinton 2008) on the raw embeddings, one run per vector type and layer; the labels only colour the maps.
 
 import torch

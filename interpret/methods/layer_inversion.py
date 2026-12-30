@@ -1,4 +1,4 @@
-# interpret/methods/layer_inversion.py: layer inversion: a decoder per layer rebuilds the tile from the tokens of that layer (the question: README.md).
+# interpret/methods/layer_inversion.py: layer inversion: a decoder per layer rebuilds the tile from the tokens of that layer (README.md).
 # It is a Probe (probe_base.py) with decoders as models, the image as target and the pixel MSE as metric: the same folds, grid, training loop and aggregation as the linear probe.
 
 import math

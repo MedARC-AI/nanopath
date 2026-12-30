@@ -1,4 +1,4 @@
-# interpret/methods/relax.py: RELAX: which regions of an image its final embedding depends on, measured by how similar the embeddings of randomly masked copies of the image stay (the question: README.md).
+# interpret/methods/relax.py: RELAX: which regions of an image its final embedding depends on, measured by how similar the embeddings of randomly masked copies of the image stay (README.md).
 # Implements the equations of Wickstrøm et al. (RELAX, Eq. 2 and 9) with the masks of RISE (Petsiuk et al.), and makes one figure per analysed image: the input, the importance, the uncertainty and the thresholded importance.
 
 from pathlib import Path
@@ -90,6 +90,27 @@ class RELAX:
 
         return importance, uncertainty_numerator / (mask_weight_sum - 1).clamp_min(1e-8)
 
+    # the same estimates as relax_one_pass, as batch sums over all masks at once (the non-streaming form of the same equations)
+    def relax_batch_sums(
+        self,
+        scores,  # (num_masks,)
+        masks,   # (num_masks, 1, H, W)
+    ):  # returns (importance: (H, W), uncertainty: (H, W))
+        num_masks = scores.shape[0]
+        # importance
+        # remove the single channel of the masks
+        mask_values = masks.squeeze(1)  # (num_masks, H, W), the singleton channel dimension removed
+        scores_per_mask = scores.view(num_masks, 1, 1)  # (num_masks, 1, 1), reshape for the broadcast in the next line
+        weighted_scores = scores_per_mask * mask_values  # (num_masks, H, W)
+        importance = weighted_scores.sum(dim=0) / num_masks  # (H, W), the masks are collapsed here
+
+        # uncertainty
+        deviations = scores_per_mask - importance  # (num_masks, H, W)
+        squared_deviations = deviations.square()
+        weighted_squared_deviations = squared_deviations * mask_values
+        uncertainty = weighted_squared_deviations.sum(dim=0) / num_masks  # (H, W), the masks are collapsed here
+        return importance, uncertainty
+
     @torch.inference_mode()  # no autograd graph over the masked forward passes, which would otherwise keep every activation of every chunk in GPU memory
     def _analyse(self, image):
         num_masks = self._cfg["num_masks"]
@@ -127,18 +148,7 @@ class RELAX:
         if self._cfg["one_pass"]:
             importance, uncertainty = self.relax_one_pass(scores, masks)
         else:
-            # importance
-            # remove the single channel of the masks
-            mask_values = masks.squeeze(1)  # (num_masks, H, W), the singleton channel dimension removed
-            scores_per_mask = scores.view(num_masks, 1, 1)  # (num_masks, 1, 1), reshape for the broadcast in the next line
-            weighted_scores = scores_per_mask * mask_values  # (num_masks, H, W)
-            importance = weighted_scores.sum(dim=0) / num_masks  # (H, W), the masks are collapsed here
-
-            # uncertainty
-            deviations = scores_per_mask - importance  # (num_masks, H, W)
-            squared_deviations = deviations.square()
-            weighted_squared_deviations = squared_deviations * mask_values
-            uncertainty = weighted_squared_deviations.sum(dim=0) / num_masks  # (H, W), the masks are collapsed here
+            importance, uncertainty = self.relax_batch_sums(scores, masks)
 
         # thresholded importance (U-RELAX): the importance only where the uncertainty is below gamma times its median, 0 elsewhere
         uncertainty_threshold = uncertainty_threshold_scale * uncertainty.median()
