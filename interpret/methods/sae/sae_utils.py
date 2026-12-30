@@ -48,20 +48,29 @@ class SAE(torch.nn.Module):
 # SAE TRAINING
 # -------------------------------------------------------------------------------------------------
 
-# Trains an SAE on the token vectors of one layer, whatever they are (CLS, mean of patch tokens, etc). One fold is validation (a slide never on both sides); the training tiles are the rest.
-# Logs the curves after every epoch. The seed is the exception to the seeding policy (main() in interpret/interpret.py).
-def train_sae(tiles, all_labels, cfg, model_cfg, seed, run_name, wandb_dir, weights_path):  # tiles: (N, in_channels) on the device, all_labels: {field: (N,)} on the CPU, wandb_dir and weights_path: Path
+# Splits the tiles into train, validation, and held-out test set.
+# Every split keeps a slide on one side only, and the stratified field keeps its distribution in all of them.
+def split_tiles(all_labels, cfg, seed):  # all_labels: {field: (N,)} on the CPU
+    strata = all_labels[cfg["stratify"]].numpy()  # (N,)
+    groups = all_labels[cfg["leakage_group"]].numpy()  # (N,)
+    all_indices = list(range(len(strata)))
+    # first split: 1 / num_folds of the tiles is held out (20% with 5 folds), the rest is training
+    splitter = StratifiedGroupKFold(n_splits=cfg["num_folds"], shuffle=True, random_state=seed)
+    folds = splitter.split(all_indices, strata, groups=groups)
+    train_indices, heldout_indices = next(folds)
+    # second split: the held-out tiles are halved into validation and test (10% each with 5 folds)
+    splitter = StratifiedGroupKFold(n_splits=2, shuffle=True, random_state=seed)
+    halves = splitter.split(heldout_indices, strata[heldout_indices], groups=groups[heldout_indices])
+    val_halve, test_halve = next(halves)
+    val_indices, test_indices = heldout_indices[val_halve], heldout_indices[test_halve]
+    # convert the 3 sets into torch tensors
+    train_indices, val_indices, test_indices = torch.from_numpy(train_indices), torch.from_numpy(val_indices), torch.from_numpy(test_indices)  # (N_train,), (N_val,), (N_test,) on the CPU
+    return train_indices, val_indices, test_indices
+
+# Trains an SAE on the token vectors of one layer, whatever they are (CLS, mean of patch tokens, etc). The caller makes the splits (split_tiles) and passes the train and validation ones in.
+def train_sae(tiles, train_indices, val_indices, cfg, model_cfg, run_name, wandb_dir, weights_path):  # tiles: (N, in_channels) on the device, train_indices and val_indices: (N_train,), (N_val,) on the CPU, wandb_dir and weights_path: Path
     wandb_dir.mkdir(parents=True, exist_ok=True)
     wandb.init(project="nanopath", name=run_name, config={**cfg, **model_cfg}, dir=str(wandb_dir))
-
-    # one fold is validation: a slide is never on both sides, and the distribution of the stratified field is maintained in both splits
-    splitter = StratifiedGroupKFold(n_splits=cfg["num_folds"], shuffle=True, random_state=seed)
-    strata = all_labels[cfg["stratify"]].numpy()  # (N,)
-    groups = all_labels[cfg["leakage_group"]].numpy()  # (N,) 
-    all_indices = list(range(len(tiles)))
-    folds = splitter.split(all_indices, strata, groups=groups)
-    train_indices, val_indices = next(folds)  # only use the first fold
-    train_indices, val_indices = torch.from_numpy(train_indices), torch.from_numpy(val_indices)  # (N_train,), (N_val,) on the CPU
 
     # construct SAE
     in_channels = tiles.shape[1]
@@ -102,7 +111,7 @@ def train_sae(tiles, all_labels, cfg, model_cfg, seed, run_name, wandb_dir, weig
     torch.save(sae.state_dict(), weights_path)  # the state dict also holds the standardization statistics
     wandb.finish()
 
-    return sae, train_indices, val_indices
+    return sae
 
 # -------------------------------------------------------------------------------------------------
 # CONCEPT LABELING

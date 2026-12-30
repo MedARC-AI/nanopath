@@ -208,7 +208,7 @@ interpret:
     train:
         batch_size: 512
         epochs: 4000
-        num_folds: 5  # only one fold is used, so 5 folds = 20% validation
+        num_folds: 5  # only one fold is used, 5 folds = 10% validation, 10% test
         l1_weight: 1.0e-2
         learning_rate: 1.0e-3
         ultra_low_fraction: 0.001
@@ -251,9 +251,5 @@ interpret:
           mixed_4: 0.2
           mixed_16: 0.2
           mixed_56: 0.2
-    probe:
-      methods: [entropy, correct]  # probe outputs correlated with the latents, remove one to turn it off
-      target: # the linear_probe target the probe predicts, per dataset
-        pathorob_camelyon: biological_class
-        ucla_lung: progression
-    top_k: 10  # latents listed per experiment
+    selection:  # latents picked on validation data
+      strong_r: 0.6  

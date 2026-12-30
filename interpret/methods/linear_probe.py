@@ -28,12 +28,10 @@ class LinearProbe(Probe):
     BEST = max
     VARIANTS_KEY = "targets"
 
-    def __init__(self, activation_datasets, device, seed, method_cfg, dataset, split=None):
+    def __init__(self, activation_datasets, device, seed, method_cfg, dataset):
         method_cfg = {**method_cfg, "targets": method_cfg["targets"][dataset]}  # index out the value of this dataset
-        super().__init__(activation_datasets, device, seed, method_cfg, variants=method_cfg["targets"], split=split)
+        super().__init__(activation_datasets, device, seed, method_cfg, variants=method_cfg["targets"])
         self.results["briefing"] = self.print_briefing(list(activation_datasets.values())[0])
-        self.val_probabilities = {}  # (variant, layer, fold, setting) to (n_val, K) softmax of the validation tiles
-        self.val_predictions = {}  # (variant, layer, fold, setting) to (n_val,) predicted class of the validation tiles
 
     # -------------------------------------------------------------------------------------------------
     # HOOKS
@@ -105,11 +103,8 @@ class LinearProbe(Probe):
         for model_index, setting_name in enumerate(setting_names):
             val_outputs = torch.cat(evaluation_state["outputs"][model_index])  # (n_val, K)
             assert val_outputs.shape == (y_true.shape[0], num_classes)
-            key = (variant, layer_name, fold, setting_name)
             probabilities = torch.softmax(val_outputs, dim=1).cpu()  # (n_val, K)
-            self.val_probabilities[key] = probabilities
             y_pred = probabilities.argmax(dim=1)
-            self.val_predictions[key] = y_pred
             
             # compute metrics
             probabilities_np = probabilities.numpy()

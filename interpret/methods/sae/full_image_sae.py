@@ -1,13 +1,14 @@
 # interpret/methods/sae/full_image_sae.py: the full image SAE method for one dataset, a thin experiment.
+# DEPRECATED: uses only the validation split (no test split yet), switching it to test is a future TODO
 
 from pathlib import Path
 import torch
 from matplotlib.figure import Figure
-from interpret.methods.sae.sae_utils import label_concepts, top_labels, train_sae
+from interpret.methods.sae.sae_utils import label_concepts, split_tiles, top_labels, train_sae
 from interpret.utils import strided_indices
 
 
-# The SAE method of one dataset: trains the SAE, names its latents on the validation tiles, and collects the curves and example tiles
+# The SAE method of one dataset: trains the SAE, names its latents on the validation tiles, and shows example validation tiles
 class FullImageSAE:
     # the inputs: the activations of each kept layer, the seed, this method's config, and this dataset's name and folders
     def __init__(self, activation_datasets, seed, method_cfg, dataset, results_dir, wandb_dir):
@@ -30,7 +31,8 @@ class FullImageSAE:
         all_labels = activation_dataset.get_block("labels", to_device=False)  # {field: (N,)} on the CPU (not needed on GPU as SAE training is self-supervised)
         run_name = f"full_image_sae-{self._dataset}-{layer_name}"
         weights_save_path = self._results_dir / "full_image_sae_weights.pt"
-        sae, _, val_indices = train_sae(tiles, all_labels, self._cfg["train"], self._cfg["model"], self._seed, run_name, self._wandb_dir, weights_save_path)
+        train_indices, val_indices, _ = split_tiles(all_labels, self._cfg["train"], self._seed)
+        sae = train_sae(tiles, train_indices, val_indices, self._cfg["train"], self._cfg["model"], run_name, self._wandb_dir, weights_save_path)
 
         # STEP 2: name the latents on the validation tiles, which the SAE was not fit on
         with torch.inference_mode():
