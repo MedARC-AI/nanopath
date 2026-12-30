@@ -169,15 +169,16 @@ Every label has a type, `categorical` or `continuous`, recorded for each dataset
 
 ## Methods
 
-Each method below has its own subsection: the questions its results can answer first, then the papers behind it and the author's
+Each method below has its own subsection: what the method measures, how to read its plot, then the papers behind it and the author's
 private notes on the paper(s). What a method computes is in its code (`interpret/methods/<method>.py`).
 
 ### effective_rank
 
-questions this method answers:
-1. How many of its dimensions does each layer effectively use, and how does that change with depth (separately for the mean-over-patch-tokens and the CLS vector)?
-2. [From the RankMe paper, not yet validated in our context] Is ER a label-free proxy for downstream performance
-   (i.e. we could try to correlate it with our obtained downstream scores in an effort to test the 2022 paper's premise in our context of ViT in DP)?
+what the method measures:
+How many of its dimensions each layer effectively uses, and how that changes with depth (separately for the CLS vector and the mean of the patch tokens). The RankMe paper also proposes to consider ER as a label-free proxy for downstream performance - maybe we could investigate this in our context (eg correlate it with our downstream scores). 
+
+how to read the plot:
+One line per vector type (CLS, patch mean), with layer depth on the x-axis and the effective rank on the y-axis.
 
 papers:
 - [Roy & Vetterli 2007](https://infoscience.epfl.ch/record/110188): introduced the effective rank (ER) definition.
@@ -197,8 +198,11 @@ notes on the paper(s):
 
 ### cka
 
-questions this method answers:
-- given layer A and layer B, how similar is the *structure* of their embedding spaces, i.e. do the two layers organize the examples in the same way?
+what the method measures:
+How similar the *structure* of two layers' embedding spaces is, i.e. whether the two layers organize the examples in the same way. 
+
+how to read the plot:
+One heatmap per vector type (CLS, patch mean) with layer-index on both axes, in increasing depth. Each cell is the CKA of a layer pair, from 0 to 1. 
 
 papers:
 - [Kornblith et al. 2019](https://arxiv.org/abs/1905.00414): centered kernel alignment (CKA) for comparing layers of neural networks (Section 3: the definition, Section 2: why these invariances, Section 6.1: sanity check).
@@ -232,14 +236,19 @@ Ultimately, the normalized inner product of the centered similarity tables is **
 
 ### linear_probe
 
-questions this method answers:
-- At which layers can a linear probe recover high-level labels (e.g. tissue class) and low-level labels (e.g. site/stain), and how does this change with depth?
+what the method measures:
+It measures how well a label can be decoded linearly from the representation at each layer, using the CLS token and the mean of the patch tokens. Comparing low-level and high-level targets shows how the model shifts from keeping low-level detail to building high-level structure as depth increases.
+
+how to read the plot:
+Each figure is one target. The x-axis is layer depth, in increasing order. The y-axis, from 0 to 1, shows balanced accuracy, macro F1 and macro AUROC at the grid point with the best balanced accuracy. Each point is the mean over folds, and the error bars are the standard deviation over folds.
 
 ### layer_inversion
 
-questions this method answers:
-- How much of the tile (colour, layout, texture, biological structures) can a decoder rebuild from each layer, and how does this change with depth?
-- Is the tile information of a layer local to each patch-token or does it depend on the other patch-tokens? The linear decoder sees only the token of its own patch (the local baseline), the transformer decoder exchanges information between all tokens, so the gap between them is the share that needs context (it also contains the effect of the transformer's nonlinearity).
+what the method measures:
+How much of the tile (colour, layout, texture, biological structures) a decoder can rebuild from each layer, and how this changes with depth. It also shows whether a layer's tile information is local to each patch token or depends on the other patch tokens: the linear decoder sees only the token of its own patch (the local baseline), the transformer decoder exchanges information between all tokens, so the gap between them is the share that needs context (it also contains the effect of the transformer's nonlinearity).
+
+how to read the plot:
+The headline plot has layer depth on the x-axis and the pixel MSE on the y-axis, with one line per decoder. The error bars are the standard deviation over folds. The collage shows the original tile next to its reconstruction from each decoder and layer. 
 
 papers:
 - An extensive survey of the field with more relevant papers is in `layer_inversion_literature.md`. 
@@ -249,8 +258,11 @@ papers:
 
 ### relax
 
-questions this method answers:
-- Which regions of an image does its embedding depend on?
+what the method measures:
+RELAX produces saliency maps without labels. It measures which parts of a tile the embedding depends on by masking the image with random masks and measuring the cosine similarity to the embedding of the unperturbed image. 
+
+how to read the plot:
+Each row is one image, with four panels: the input tile, the importance map, the uncertainty map, and the thresholded importance map. The thresholded map only colours pixels whose importance is confidently estimated, so it removes noisy regions.
 
 papers:
 - [Wickstrøm et al. 2023 (RELAX)](https://arxiv.org/abs/2112.10161): attributes an embedding, not a class score, to the regions of its input image: mask the image, embed it again and compare to the original embedding with cosine similarity.
@@ -273,8 +285,11 @@ RELAX takes the scheme from RISE and gives almost no argument of its own; this i
 
 ### tsne
 
-questions this method answers:
-- How is the space of each layer shaped (clusters, density, outliers), which labels organise it (class, centre, stain), and how does this change with depth? It visually displays, per layer, the geometry that CKA reduces to one number per layer pair.
+what the method measures:
+How the space of each layer is shaped (clusters, density, outliers), which labels organise it (class, centre, stain), and how this changes with depth. 
+
+how to read the plot:
+One figure per label. Rows are vector types (CLS, patch mean) and columns are layers. Each dot is one tile at its 2D t-SNE position, coloured by its label class (the legend names the classes). Axes have no units, so read the grouping of the dots, not the distances between clusters.
 
 papers:
 - [van der Maaten & Hinton 2008](https://www.jmlr.org/papers/v9/vandermaaten08a.html)
@@ -294,22 +309,34 @@ SNE (the predecessor, assumed known) gives cluttered 2-D maps that are hard to o
 
 ### attention_map
 
-questions this method answers:
-- Per head, how does the CLS token in the final transformer block route information from the tile, and how does this routing change between the initial and trained checkpoints?
+what the method measures:
+It shows the raw attention weights from the CLS token to each patch, separately for each head, in the last transformer block.
+
+how to read the plot:
+The first panel is the input tile. Each following panel shows one head of the last block as the attention weight the CLS token assigns to each patch.
 
 ### full_image_sae
 
-questions this method answers:
-- Can we disentangle polysemantic model embeddings into monosemantic SAE channels and subsequently correlate them to certain labels?
+what the method measures:
+Whether the polysemantic model embedding can be disentangled into monosemantic SAE latents, and whether these latents correlate with labels. The latents are labelled by their correlation with continuous labels (eg brightness, tissue fraction, etc).
+
+how to read the plot:
+One row per example tile. The tile is on the left, and on the right are its top latents, each with its activation and, indented below it, its correlation (r) with each continuous label.
 
 papers:
 - [Le et al. 2024](https://arxiv.org/abs/2407.10785)
 
 ### confidence_sae
 
-questions this method answers:
-- Can we identify SAE channels that track perturbations that we expect to reduce the confidence of a prediction?
-- Which latents are top for more than one experiment, a perturbation type or a probe output (in those we can have more confidence that they dont just track one specific perturbation and might capture confidence more generally)?
+what the method measures:
+Which SAE latent channels track factors that we would expect to lower a prediction's confidence. The current factors are:
+- visual: `blur` (Gaussian sigma), `brightness`, `noise`, `saturation`, `hue`, `shuffle_<side>` (blocks moved), `mixed_<side>` (blocks taken from a tile of another class)
+- downstream: `entropy` (of a trained probe's predicted distribution), `correct` (whether the probe's prediction is right)
+
+Latents that track more than one factor are of special interest, as they may encode a shared signal of low confidence rather than a response to a single factor.
+
+how to read the plot:
+Each row is one factor, each column is a latent in the top-k by absolute correlation for at least one factor. Specific latents (top for one factor) come first, shared ones are grouped to the right of the figure. The column label on the bottom gives the latent index and the factors whose top-k contains it. Each cell is the latent's signed correlation with that factor. A green border marks the factors for which the latent is in the top-k. The number under each column is how many factors have the latent in their top-k.
 
 papers:
 - Inspired by [Ferrando et al. 2025](https://arxiv.org/abs/2411.14257)
