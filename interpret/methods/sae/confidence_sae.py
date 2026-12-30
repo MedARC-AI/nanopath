@@ -11,6 +11,7 @@ import random
 import torch
 from einops import rearrange
 from pathlib import Path
+from matplotlib import rc_context
 from matplotlib.figure import Figure
 from torchvision.transforms import ColorJitter
 from torchvision.transforms.functional import gaussian_blur
@@ -266,31 +267,68 @@ class ConfidenceSAE:
         figure.suptitle(f"{layer_name}: latents' correlation with perturbation intensity")
         figures["debug_correlations"] = figure
 
+        # both heatmaps share one style: no spines, white cell gridlines, column labels above the cells
+        style = {"font.family": "sans-serif", "font.size": 9, "axes.titleweight": "bold", "axes.titlepad": 14}
+        grid_kwargs = {"which": "minor", "color": "white", "linewidth": 2}
+
+        # top 5 latents per type by validation |r|; both splits show the same rows so test stays report-only
+        top5 = {name: self.results["val_correlations"][name].abs().topk(5).indices.tolist() for name in row_names}
+        found = list(dict.fromkeys(latent for name in row_names for latent in top5[name]))  # unique latents in type order
+        with rc_context(style):
+            figure = Figure(figsize=(2 * (0.9 * len(row_names) + 2), 0.35 * len(found) + 2.5), constrained_layout=True)
+            axes = figure.subplots(1, 2, sharey=True)
+            for axis, (key, split) in zip(axes, [("val_correlations", "validation"), ("test_correlations", "test")]):
+                matrix = torch.stack([self.results[key][name] for name in row_names], dim=1)[found].numpy()  # (num_found, num_rows) on this split
+                image = axis.imshow(matrix, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
+                axis.set_title(split)
+                axis.set_xticks(range(len(row_names)), row_names, rotation=90)
+                axis.set_xticks(np.arange(len(row_names)) - 0.5, minor=True)
+                axis.set_yticks(np.arange(len(found)) - 0.5, minor=True)
+                axis.grid(**grid_kwargs)
+                axis.tick_params(which="minor", length=0)
+                axis.tick_params(axis="x", top=True, bottom=False, labeltop=True, labelbottom=False)
+                axis.spines[:].set_visible(False)
+                for i in range(len(found)):
+                    for j in range(len(row_names)):
+                        axis.text(j, i, f"{matrix[i, j]:+.2f}", ha="center", va="center", fontsize=8)
+            axes[0].set_yticks(range(len(found)), [f"latent {latent}" for latent in found])
+            figure.colorbar(image, ax=axes, label="signed correlation", shrink=0.6)
+            figure.suptitle(f"{layer_name}: top 5 latents per type (picked on validation), correlations on validation and test")
+            figures["found_latents"] = figure
+
         # strong latents were picked on validation in run(); rows are ordered by their validation count, so both splits share the same rows
         strong = self.results["strong_r"]
         picked = torch.tensor(self.results["strong_latents"], dtype=torch.long)  # latents picked on validation
         val_passing = torch.stack([self.results["val_correlations"][name] for name in row_names], dim=1).abs() >= strong  # (dict_size, num_rows) on validation
         latents = picked[val_passing[picked].sum(1).argsort(descending=True)]  # (num_latents,) rows
-        figure = Figure(figsize=(2 * (0.6 * len(row_names) + 2), 0.35 * len(latents) + 2.5), constrained_layout=True)
-        axes = figure.subplots(1, 4, sharey=True, gridspec_kw={"width_ratios": [1, len(row_names), 1, len(row_names)]})
-        for (count_axis, axis), (key, split) in zip([axes[:2], axes[2:]], [("val_correlations", "validation"), ("test_correlations", "test")]):
-            correlations = torch.stack([self.results[key][name] for name in row_names], dim=1)[latents]  # (num_latents, num_rows) on this split
-            passing = correlations.abs() >= strong  # (num_latents, num_rows) on this split
-            matrix = correlations.masked_fill(~passing, float("nan")).numpy()
-            count_axis.set_xticks([0], ["count"])
-            count_axis.set_xlim(-0.5, 0.5)
-            for i, count in enumerate(passing.sum(1).tolist()):
-                count_axis.text(0, i, str(count), ha="center", va="center", fontsize=9)
-            axis.imshow(matrix, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
-            axis.set_title(split)
-            axis.set_xticks(range(len(row_names)), row_names, rotation=90)
-            for i in range(len(latents)):
-                for j in range(len(row_names)):
-                    if passing[i, j]:
-                        axis.text(j, i, f"{matrix[i, j]:+.2f}", ha="center", va="center", fontsize=9)
-        axes[0].set_yticks(range(len(latents)), [str(latent) for latent in latents.tolist()])
-        figure.suptitle(f"{layer_name}: latents with |r| >= {strong} for at least one factor on validation\nblank cells are below {strong} in absolute value on that split")
-        figures["strong_latents"] = figure
+        with rc_context(style):
+            figure = Figure(figsize=(2 * (0.6 * len(row_names) + 2), 0.35 * len(latents) + 2.5), constrained_layout=True)
+            axes = figure.subplots(1, 4, sharey=True, gridspec_kw={"width_ratios": [1, len(row_names), 1, len(row_names)]})
+            for (count_axis, axis), (key, split) in zip([axes[:2], axes[2:]], [("val_correlations", "validation"), ("test_correlations", "test")]):
+                correlations = torch.stack([self.results[key][name] for name in row_names], dim=1)[latents]  # (num_latents, num_rows) on this split
+                passing = correlations.abs() >= strong  # (num_latents, num_rows) on this split
+                matrix = correlations.masked_fill(~passing, float("nan")).numpy()
+                count_axis.set_xticks([0], ["count"])
+                count_axis.set_xlim(-0.5, 0.5)
+                count_axis.spines[:].set_visible(False)
+                for i, count in enumerate(passing.sum(1).tolist()):
+                    count_axis.text(0, i, str(count), ha="center", va="center", fontsize=9)
+                axis.imshow(matrix, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
+                axis.set_title(split)
+                axis.set_xticks(range(len(row_names)), row_names, rotation=90)
+                axis.set_xticks(np.arange(len(row_names)) - 0.5, minor=True)
+                axis.set_yticks(np.arange(len(latents)) - 0.5, minor=True)
+                axis.grid(**grid_kwargs)
+                axis.tick_params(which="minor", length=0)
+                axis.tick_params(axis="x", top=True, bottom=False, labeltop=True, labelbottom=False)
+                axis.spines[:].set_visible(False)
+                for i in range(len(latents)):
+                    for j in range(len(row_names)):
+                        if passing[i, j]:
+                            axis.text(j, i, f"{matrix[i, j]:+.2f}", ha="center", va="center", fontsize=9)
+            axes[0].set_yticks(range(len(latents)), [str(latent) for latent in latents.tolist()])
+            figure.suptitle(f"{layer_name}: latents with |r| >= {strong} for at least one factor on validation\nblank cells are below {strong} in absolute value on that split")
+            figures["strong_latents"] = figure
 
         debug = self.results["debug"]
         num_buckets = self._cfg["perturbations"]["coverage"]["buckets"]
