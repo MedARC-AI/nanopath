@@ -336,7 +336,10 @@ Which SAE latent channels track factors that we would expect to lower a predicti
 Latents that track more than one factor are of special interest, as they may encode a shared signal of low confidence rather than a response to a single factor.
 
 how to read the plot:
-Each row is one factor, each column is a latent in the top-k by absolute correlation for at least one factor. Specific latents (top for one factor) come first, shared ones are grouped to the right of the figure. The column label on the bottom gives the latent index and the factors whose top-k contains it. Each cell is the latent's signed correlation with that factor. A green border marks the factors for which the latent is in the top-k. The number under each column is how many factors have the latent in their top-k.
+
+The found latents plot ("found latents and their correlations per experiment") has one row per factor, and each column is a latent in the top-k by absolute correlation for at least one factor. Specific latents (top for one factor) come first, shared ones are grouped to the right of the figure. The column label on the bottom gives the latent index and the factors whose top-k contains it. Each cell is the latent's signed correlation with that factor. A green border marks the factors for which the latent is in the top-k. The number under each column is how many factors have the latent in their top-k.
+
+The strong latents plot ("latents with |r| >= 0.6 in at least two experiments") lists the latents whose absolute correlation is at least 0.6 with at least two factors. Rows are these latents, sorted by the count in the first column, which is how many factors they correlate strongly with. Columns are the factors, and each cell shows the signed correlation, blank if it falls below 0.6.
 
 papers:
 - Inspired by [Ferrando et al. 2025](https://arxiv.org/abs/2411.14257)

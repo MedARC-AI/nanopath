@@ -323,6 +323,31 @@ class ConfidenceSAE:
         figure.suptitle(f"{layer_name}: found latents and their correlations per experiment")
         figures["found_latents"] = figure
 
+        # latents with |r| >= 0.6 (at least 36% of variance) in at least two experiments, sorted by how many; cells below the threshold are blank
+        strong = 0.6
+        row_names = list(labelling_results)
+        correlations = torch.stack([labelling_results[name]["correlations"] for name in row_names], dim=1)  # (dict_size, num_rows)
+        passing = correlations.abs() >= strong
+        latents = passing.sum(1).ge(2).nonzero().flatten()  # latents passing in at least two experiments
+        latents = latents[passing[latents].sum(1).argsort(descending=True)]
+        counts = passing[latents].sum(1).tolist()
+        matrix = correlations[latents].masked_fill(~passing[latents], float("nan")).numpy()  # (num_latents, num_rows)
+        figure = Figure(figsize=(0.6 * len(row_names) + 4, 0.35 * len(latents) + 2.5), constrained_layout=True)
+        count_axis, axis = figure.subplots(1, 2, sharey=True, gridspec_kw={"width_ratios": [1, len(row_names)]})
+        count_axis.set_yticks(range(len(latents)), [str(latent) for latent in latents.tolist()])
+        count_axis.set_xticks([0], ["count"])
+        count_axis.set_xlim(-0.5, 0.5)
+        for i, count in enumerate(counts):
+            count_axis.text(0, i, str(count), ha="center", va="center", fontsize=9)
+        axis.imshow(matrix, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
+        axis.set_xticks(range(len(row_names)), row_names, rotation=90)
+        for i in range(len(latents)):
+            for j in range(len(row_names)):
+                if passing[latents[i], j]:
+                    axis.text(j, i, f"{matrix[i, j]:+.2f}", ha="center", va="center", fontsize=9)
+        figure.suptitle(f"{layer_name}: latents with |r| >= {strong} in at least two experiments")
+        figures["strong_latents"] = figure
+
         # rows without tiles (probe labels) keep blank bucket cells and only get scatters against their target
         debug = self.results["debug"]
         num_buckets = self._cfg["perturbations"]["coverage"]["buckets"]
