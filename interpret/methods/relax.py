@@ -191,7 +191,7 @@ class RELAX:
             debug_axes[0].hist(maps["scores"].numpy(), bins=50)
             debug_axes[0].set_title("similarity scores per mask")
             debug_axes[1].hist(maps["visibility"].numpy(), bins=50)
-            debug_axes[1].set_title("mask visibility per mask")
+            debug_axes[1].set_title("average visibility per pixel across masks")
             figures[hist_name] = debug
 
         figure = Figure(figsize=(10, 8))

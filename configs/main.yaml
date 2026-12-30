@@ -116,7 +116,7 @@ probe:
 
 # interpretability module, see interpret/README.md
 interpret:
-  seed: 43 # the one seed: samplers and all random number generators
+  seed: 42  # the one seed: samplers and all random number generators
   checkpoint_path: null  # required at invocation time; model to be evaluated in interpret
   baseline_checkpoint_path: null  # optional at invocation time; when given, the untrained model is analyzed too and shown beside the trained one
   activation_cache_dir: null  # required at invocation time; extracted activations are stored under data/<hash>
@@ -170,7 +170,7 @@ interpret:
     grid_side_length: 7 # initial mask size (used for sampling)
     visible_probability: 0.5  # probability that a mask pixel is visible 
     uncertainty_threshold_scale: 1.0  # gamma of U-RELAX: the importance is kept where the uncertainty is below gamma times its median
-    patch_tokens: false  # also analyse the CLS token with all patch tokens added, on the same masks (one more dashboard row per image); false: CLS alone
+    patch_tokens: true  # analyse the CLS token with all patch tokens concatenated
     one_pass: true  # importance and uncertainty as a streaming pass over the masks (true) or as batch sums (false) - authors of RELAX used one pass version
   tsne:
     num_tiles: 5000  # tiles evenly spaced through the extraction (a fixed stride, no randomness)
