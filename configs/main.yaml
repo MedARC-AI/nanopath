@@ -238,7 +238,7 @@ interpret:
         # raise it until only the top bucket or two look borderline, and stop before half the tiles in the buckets look absurd - 
         # correlations should be driven by tiles that look natural and not mostly driven by strongly unnatural images
         cap:
-          blur: 0.2
+          blur: 0.15
           brightness: 0.2
           noise: 0.3
           saturation: 0.2
