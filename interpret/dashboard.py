@@ -240,7 +240,7 @@ def write_dashboard(results_dir, cfg, dataset_dirs):
                 for part in re.split(r"(?mi)^(?=what the method measures|how to read the plot|papers|notes on the paper)", method_text):
                     if part.strip() and not part.strip().lower().startswith("notes on the paper"):
                         title, _, part_body = part.partition(":")
-                        body += f"<details><summary>{title.strip().capitalize()}</summary>{markdown.markdown(part_body, extensions=['tables'])}</details>"
+                        body += f"<details><summary>{title.strip()}</summary>{markdown.markdown(part_body, extensions=['tables'])}</details>"
             body += "</details>"
 
     page = f"<!doctype html><html><head><meta charset='utf-8'><title>Interpretability run</title><style>{STYLE}</style></head><body>{bar}{body}<div id='zoom'></div><script>{ZOOM_SCRIPT}{TABS_SCRIPT}</script></body></html>"
