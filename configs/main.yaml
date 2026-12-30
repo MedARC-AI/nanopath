@@ -233,7 +233,8 @@ interpret:
           mixed_16: [0.0, 0.5]
           mixed_56: [0.0, 0.5]
       coverage:
-        buckets: 3  # intensity buckets per type over [0, cap], also the tiles per batch
+        buckets: 4  # intensity buckets per type over [0, cap]
+        batch_size: 40  # tiles per sampler batch, must divide by buckets; each bucket keeps batch_size / buckets of them; more tiles give mixed more partners of another class
         # cap is the highest kept intensity per type (mean absolute pixel difference to original). Tune each one on example tiles from the debug_perturbations plot:
         # raise it until only the top bucket or two look borderline, and stop before half the tiles in the buckets look absurd - 
         # correlations should be driven by tiles that look natural and not mostly driven by strongly unnatural images

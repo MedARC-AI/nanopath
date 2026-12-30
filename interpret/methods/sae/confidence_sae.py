@@ -89,21 +89,23 @@ class ConfidenceSAE:
     # runs each experiment type on the given tiles (validation or test) until each intensity bucket holds one tile of every batch, then returns each type's SAE codes against its intensity
     # also returns the first kept tile per (type, bucket) for the debug plot
     def _perturbation_experiments(self, activation_dataset, layer_name, sae, indices):
-        # each type walks the given tiles in batches of num_buckets tiles, each tile kept in a distinct bucket of its type
+        # each type walks the given tiles in batches of batch_size tiles, each bucket of its type takes an equal share of every batch
         coverage = self._cfg["perturbations"]["coverage"]
         num_buckets = coverage["buckets"]  # per type
+        assert coverage["batch_size"] % num_buckets == 0, "batch_size must be divisible by buckets"
+        quota = coverage["batch_size"] // num_buckets  # tiles each bucket takes per batch
         kept = {}  # type name to (kept perturbed tiles on the device, their intensities)
         for name in self._cfg["perturbations"]["methods"]:
             low, high = self._cfg["perturbations"]["strength_ranges"][name]  # this type's range from the config
             cap = coverage["cap"][name]  # this type's highest kept intensity
-            loader = DeviceLoader(activation_dataset, self._device, indices, num_buckets, shuffle=True)  # one pass over the given tiles per type in steps of num_buckets
+            loader = DeviceLoader(activation_dataset, self._device, indices, coverage["batch_size"], shuffle=True)  # one pass over the given tiles per type in steps of batch_size
             perturbed_tiles, kept_intensities = [], []  # one entry per kept tile of this type, on the device until the forward pass
             for b, batch in enumerate(loader):
                 images = batch["image"]  # (K, 3, H, W) rgb tiles in [0, 1]
                 pending = set(range(len(images)))  # tiles of this batch still without a kept perturbation
-                filled_buckets = set()  # buckets that already hold a tile of this batch
+                counts = [0] * num_buckets  # kept tiles per bucket in this batch
                 rounds = 0
-                # resample until every tile of the batch has a perturbation in a distinct bucket, so every type keeps the same tiles (= all the given tiles)
+                # resample until every tile holds a perturbation with each bucket at quota, so every batch keeps the same number per bucket
                 while len(pending) > 0 and rounds < MAX_ROUNDS:
                     rounds += 1
                     for i in sorted(pending):  # fixed order, so the random draws per tile are reproducible
@@ -111,12 +113,12 @@ class ConfidenceSAE:
                         perturbed = self._perturb(batch, i, name, strength)  # (3, H, W) in (-inf, inf), no assumed scale as we may implement a diverse set of perturbations
                         intensity = (perturbed - images[i]).abs().mean().item()  # in [0, inf): some perturbations may leave the perturbed tile outside [0, 1] which can drive the intensity above [0, 1] (not below because we take absolute values)
                         bucket = self._get_bucket_index(intensity, cap)
-                        if intensity < cap and bucket not in filled_buckets:
+                        if intensity < cap and counts[bucket] < quota:
                             perturbed_tiles.append(perturbed)  # (3, H, W) on the device
                             kept_intensities.append(intensity)
-                            filled_buckets.add(bucket)
+                            counts[bucket] += 1
                             pending.discard(i)
-                if pending: print(f"{name} batch {b}: skipped {len(pending)} tiles after {MAX_ROUNDS} rounds, unfilled buckets {[k for k in range(num_buckets) if k not in filled_buckets]}")
+                if pending: print(f"{name} batch {b}: skipped {len(pending)} tiles after {MAX_ROUNDS} rounds, unfilled buckets {[k for k in range(num_buckets) if counts[k] < quota]}")
             kept[name] = (perturbed_tiles, kept_intensities)
         
         debug = {}
