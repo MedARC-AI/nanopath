@@ -116,7 +116,7 @@ class ConfidenceSAE:
                             kept_intensities.append(intensity)
                             filled_buckets.add(bucket)
                             pending.discard(i)
-                if pending: print(f"{name} batch {b}: skipped {len(pending)} tiles after {MAX_ROUNDS} rounds")
+                if pending: print(f"{name} batch {b}: skipped {len(pending)} tiles after {MAX_ROUNDS} rounds, unfilled buckets {[k for k in range(num_buckets) if k not in filled_buckets]}")
             kept[name] = (perturbed_tiles, kept_intensities)
         
         debug = {}
