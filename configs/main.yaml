@@ -241,8 +241,8 @@ interpret:
           blur: 0.15
           brightness: 0.2
           noise: 0.3
-          saturation: 0.2
-          hue: 0.2
+          saturation: 0.15
+          hue: 0.15
           shuffle_1: 0.2
           shuffle_4: 0.2
           shuffle_16: 0.2
