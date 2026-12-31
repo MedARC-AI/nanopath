@@ -336,7 +336,7 @@ Latents that track more than one factor are of special interest, as they may enc
 
 how to read the plots:
 
-The found latents plot shows the top 5 latent channels of each factor, ranked by absolute validation correlation. Rows are these latents, merged when a latent is top 5 for several factors, and both panels share the same rows, which are picked on validation data nly. Columns are all factors. The left panel is evaluated on validation data and the right panel on test data, and each cell holds the signed correlation of that latent with that factor on the split.
+The found latents plot shows the top 5 latent channels of each factor, ranked by absolute validation correlation. Rows are these latents, merged when a latent is top 5 for several factors, and both panels share the same rows, which are picked on validation data only. Columns are all factors. The left panel is evaluated on validation data and the right panel on test data, and each cell holds the signed correlation of that latent with that factor on the split.
 
 The strong latents plot shows the latents that pass `strong_r` (0.6) on validation for at least one factor (absolute correlation is at least `strong_r`). Rows are these latents, sorted by how many factors they pass on validation, and both panels share the same rows. Columns are the factors. The left panel is evaluated on validation data and the right panel on test data. Each panel's count column gives how many factors the latent passes on that split. Each cell holds the signed correlation on that split and is blank when its absolute correlation is below `strong_r`.
 

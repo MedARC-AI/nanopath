@@ -279,7 +279,7 @@ class ConfidenceSAE:
             axes = figure.subplots(1, 2, sharey=True)
             for axis, (key, split) in zip(axes, [("val_correlations", "validation"), ("test_correlations", "test")]):
                 matrix = torch.stack([self.results[key][name] for name in row_names], dim=1)[found].numpy()  # (num_found, num_rows) on this split
-                image = axis.imshow(matrix, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
+                axis.imshow(matrix, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
                 axis.set_title(split)
                 axis.set_xticks(range(len(row_names)), row_names, rotation=90)
                 axis.set_xticks(np.arange(len(row_names)) - 0.5, minor=True)
@@ -292,7 +292,6 @@ class ConfidenceSAE:
                     for j in range(len(row_names)):
                         axis.text(j, i, f"{matrix[i, j]:+.2f}", ha="center", va="center", fontsize=8)
             axes[0].set_yticks(range(len(found)), [f"latent {latent}" for latent in found])
-            figure.colorbar(image, ax=axes, label="signed correlation", shrink=0.6)
             figure.suptitle(f"{layer_name}: top 5 latents per type (picked on validation), correlations on validation and test")
             figures["found_latents"] = figure
 
