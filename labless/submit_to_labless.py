@@ -431,8 +431,11 @@ def collect_source_context(main_ref: dict[str, str], summary: dict[str, Any], so
     if len(json.dumps(review_files, sort_keys=True).encode()) > MAX_REVIEW_FILES_BYTES:
         raise ValueError(f"review files exceed {MAX_REVIEW_FILES_BYTES} bytes")
     source_changed_files = changed_source_paths(commit, source_dir, config_rel)
+    # Check locked paths and helper files against current GitHub main, including branch commits.
+    main_changed_files = changed_source_paths(main_ref["commit"], source_dir, config_rel)
     new_source_files = [path for path in source_changed_files if main_file(commit, path) is None and snapshot_file(source_dir, path) is not None]
-    policy_errors = [f"helper file outside allowed surface changed: {path}" for path in source_changed_files if not path.startswith("labless/") and Path(path).suffix.lower() in {".py", ".pyi", ".yaml", ".yml"} and path not in REVIEW_DIFF_PATHS and not CONFIG_RE.match(path)]
+    locked_path_changes = [path for path in main_changed_files if path == "probe.py" or path.startswith("benchmarking/")]
+    policy_errors = [f"helper file outside allowed surface changed: {path}" for path in main_changed_files if not path.startswith("labless/") and path not in locked_path_changes and Path(path).suffix.lower() in {".py", ".pyi", ".yaml", ".yml"} and path not in REVIEW_DIFF_PATHS and not CONFIG_RE.match(path)]
     policy_errors.extend(locked_probe_config_errors(source_dir, review_paths))
     policy_errors.extend(runtime_config_errors(summary, yaml.safe_load(snapshot_file(source_dir, config_rel))))
     repo = {
@@ -447,8 +450,7 @@ def collect_source_context(main_ref: dict[str, str], summary: dict[str, Any], so
         "source_changed_files": source_changed_files,
         "new_source_files": new_source_files,
         "diff_summary": main_diff["summary"] if main_diff else {"files": 0, "added": 0, "removed": 0},
-        # Evaluation code must match current GitHub main, including changes the contributor committed.
-        "locked_path_changes": [path for path in changed_source_paths(main_ref["commit"], source_dir, config_rel) if path == "probe.py" or path.startswith("benchmarking/")],
+        "locked_path_changes": locked_path_changes,
         "policy_errors": policy_errors,
     }
     if main_diff:

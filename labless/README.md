@@ -136,7 +136,9 @@ The config YAML may only change train/model/data tunables and local
 such as dataset lists, probe count, and model weights. Helper code changes must
 stay inside the flat reviewed surface (`train.py`, `model.py`, `dataloader.py`,
 `prepare.py`, or the config YAML used by the run); hidden helper modules such as `losses.py`
-are rejected.
+or other non-reviewed Python or YAML files that differ from current GitHub `main`,
+including changes committed on your branch, are rejected, so pull `main` when it
+changes them.
 
 The current checkout can change after training; labless uses the source snapshot
 from the run, not the present working tree, when building the review diff. W&B
