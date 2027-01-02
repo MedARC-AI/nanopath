@@ -1,0 +1,5 @@
+{
+    "pathorob_camelyon": {"biological_class": "categorical", "medical_center": "categorical", "slide_id": "categorical"},
+    "ucla_lung": {"progression": "categorical", "slide_id": "categorical"},
+    "derived": {"brightness": "continuous", "tissue_brightness": "continuous", "tissue_fraction": "continuous", "hematoxylin": "continuous", "eosin": "continuous"}
+}
