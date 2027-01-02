@@ -252,5 +252,9 @@ interpret:
           mixed_4: 0.16
           mixed_16: 0.16
           mixed_56: 0.16
+    density:  # how sparse each tile is among the TCGA pretraining tiles, scored by a frozen H0-mini encoder
+        encoder_checkpoint: /data/$USER/nanopath/models/h0_mini.pt
+        reference_embeddings_dir: /data/$USER/nanopath/interpret/density_reference_embeddings/h0_mini  # cache of the TCGA reference embeddings
+        k: 50  # compare to the k nearest TCGA tiles
     selection:  # latents picked on validation data
       strong_r: 0.6  

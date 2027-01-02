@@ -5,17 +5,23 @@
 # how do these sets relate to the train/val/test split of the SAE and how can we be sure no subtle leakage is happening between the two trainings, etc.) 
 # ie we would rather not fall victim to data leakage that is subtle to reason about and are therefore making the decision to not implement such experiments.
 
+import json
 import math
+import os
 import numpy as np
 import random
 import torch
 from einops import rearrange
 from pathlib import Path
+from tqdm import tqdm
 from matplotlib import rc_context
 from matplotlib.figure import Figure
+from torch.nn.functional import normalize
 from torchvision.transforms import ColorJitter
 from torchvision.transforms.functional import gaussian_blur
-from interpret.data import DeviceLoader
+from baselines.h0_mini_baseline import H0_MINI_MEAN as DENSITY_ENCODER_MEAN, H0_MINI_STD as DENSITY_ENCODER_STD, H0_MINI_TRANSFORM_POLICY as DENSITY_ENCODER_TRANSFORM_POLICY, load_probe_model
+from interpret.data import DeviceLoader, get_tcga_loader
+from probe import worker_probe_transforms
 from interpret.methods.sae.sae_utils import label_concepts, split_tiles, train_sae
 
 MAX_ROUNDS = 1000  # candidate-loop rounds before a batch's unfilled tiles are skipped
@@ -25,8 +31,6 @@ class ConfidenceSAE:
         self._activation_datasets = activation_datasets  
         self._model = model  
         self._device = device
-        self._mean = torch.tensor(data_cfg["mean"]).reshape(3, 1, 1).to(device)
-        self._std = torch.tensor(data_cfg["std"]).reshape(3, 1, 1).to(device)
         self._seed = seed  # only for the fold splitter (the seeding policy is in main() of interpret.py)
         self._batch_size = batch_size  # batch size of the candidate loop and the forward pass
         # this dataset's stratification field, picked from its per-dataset entry
@@ -36,14 +40,14 @@ class ConfidenceSAE:
         self._results_dir = Path(results_dir)  # this run's folder, where the SAE weights are saved
         self._wandb_dir = Path(wandb_dir)  # the W&B files go under /data, not the repo (see AGENTS.md)
         self.results = None  # set by run(), the results contract is in run_pipeline of interpret.py
+        # density experiments
+        self._data_cfg = data_cfg  # holds dataset_dir of the TCGA reference shards
 
     def run(self):
         layer_name = list(self._activation_datasets.keys())[self._cfg["layer"]]  # the kept layer, by index in forward order
         activation_dataset = self._activation_datasets[layer_name]
 
-        # -------------------------------------------------------------------------------------------------
-        # TRAIN SAE
-        # -------------------------------------------------------------------------------------------------
+        # --------    TRAIN SAE    --------
 
         tiles = activation_dataset.get_block("activations", "cls")  # (N, C) on the device
         all_labels = activation_dataset.get_block("labels", to_device=False)  # {field: (N,)} on the CPU
@@ -53,14 +57,12 @@ class ConfidenceSAE:
         # NOTE: validation set is used here to report validation curves and for picking the latents later on, ideally we would create a 4-way split so that this set does not serve two purposes
         sae = train_sae(tiles, train_indices, val_indices, self._cfg["train"], self._cfg["model"], run_name, self._wandb_dir, weights_path)
 
-        # -------------------------------------------------------------------------------------------------
-        # LABEL THE SAE CHANNELS
-        # -------------------------------------------------------------------------------------------------
+        # --------    LABEL THE SAE CHANNELS    --------
                 
-        experiment_names = self._cfg["perturbations"]["methods"]
-
         # PHASE 1: correlate each latent with each experiment's measured intensity on the validation tiles (val_correlations) 
         _, val_correlations, _ = self._correlate_split(activation_dataset, layer_name, sae, val_indices)  # val_correlations: experiment name to (dict_size,) signed validation correlation of each latent
+
+        experiment_names = list(val_correlations.keys())
 
         # PHASE 2: select the strong latents on validation
         strong_r = self._cfg["selection"]["strong_r"]
@@ -82,10 +84,80 @@ class ConfidenceSAE:
     # runs the experiments on the given split and correlates every latent with each experiment's intensity
     def _correlate_split(self, activation_dataset, layer_name, sae, indices):
         experiments, debug = self._perturbation_experiments(activation_dataset, layer_name, sae, indices)
+        experiments["knn_sparsity"] = self._density_experiment(activation_dataset, sae, indices)  # same (codes, intensity) form as a perturbation type
         correlations = {}  # experiment name to (dict_size,) signed correlation of each latent
         for name, (embeddings, values) in experiments.items():
             correlations[name] = label_concepts(embeddings, values.unsqueeze(1), [name])["correlations"][:, 0]  # column 0 is the single label's vector
         return experiments, correlations, debug
+
+    # -------------------------------------------------------------------------------------------------
+    # DENSITY EXPERIMENTS
+    # -------------------------------------------------------------------------------------------------
+
+    # density factor: mean cosine distance from each query's embedding to its k nearest distinct TCGA reference slides (one vote per slide)
+    # the queries are the tiles of the split (so each score lines up with its tile's SAE code)
+    def _density_experiment(self, activation_dataset, sae, indices):
+        # the density factor is scored by the frozen H0-mini encoder, not the nanopath checkpoint under interpretability evaluation
+        density_encoder = load_probe_model(self._cfg["density"]["encoder_checkpoint"], self._device)
+        reference_embeddings, slide_ids = self._reference_embeddings(density_encoder)
+        k = self._cfg["density"]["k"]
+        assert len(set(slide_ids)) >= k, f"reference has {len(set(slide_ids))} slides, fewer than k={k}"
+        
+        # embed the query tiles and derive the sae_code for each query
+        # batch["image"] is the tile resized to 224 px by the extraction in interpret.py, so H0-mini's resize is skipped and only its normalization runs
+        query_embedding_chunks, codes = [], []
+        with torch.inference_mode():
+            for batch in tqdm(DeviceLoader(activation_dataset, self._device, indices, self._batch_size), desc="density inference", leave=False):
+                query_embedding_chunks.append(self._compute_density_encoder_embeddings(density_encoder, batch["image"]))
+                codes.append(sae.encode(batch["cls"]).cpu())  # (K, dict_size)
+        query_embeddings = torch.cat(query_embedding_chunks)  # (n, 1536) unit vectors
+        
+        # compute distance score for each query
+        # one vote per slide: a slide's many near-identical tiles would otherwise fill all k neighbour slots making the space look very dense even if only one slide is present in the training data
+        scores = []
+        for query in tqdm(query_embeddings, desc="density scores", leave=False):
+            similarities = reference_embeddings @ query  # (N_ref,) dot products, equal to cosine similarities since both are unit vectors
+            best_per_slide = {slide_id: float("-inf") for slide_id in slide_ids}  # slide_id to its highest cosine similarity with this query
+            for slide_id, similarity in zip(slide_ids, similarities.tolist()):
+                best_per_slide[slide_id] = max(similarity, best_per_slide[slide_id])
+            nearest_similarities = sorted(best_per_slide.values(), reverse=True)[:k]  # k most similar distinct slides
+            average_similarity = sum(nearest_similarities) / k
+            scores.append(1 - average_similarity)
+        scores = torch.tensor(scores, dtype=torch.float32)  # (n,) mean cosine distance to the k nearest distinct slides
+        
+        return torch.cat(codes), scores
+
+    # H0-mini embeddings of the TCGA reference tiles and their raw slide ids, cached per encoder-model in the reference folder
+    def _reference_embeddings(self, density_encoder):
+        reference_dir = Path(self._cfg["density"]["reference_embeddings_dir"])  # cache of the TCGA reference embeddings
+        cache_path = reference_dir / "reference_embeddings.pt"
+        slide_ids_path = reference_dir / "slide_ids.json"
+        if cache_path.exists():
+            embeddings = torch.load(cache_path, map_location="cpu", weights_only=True)  # (N_ref, 1536) on the CPU
+            slide_ids = json.loads(slide_ids_path.read_text())  # (N_ref,) one slide per reference tile
+        else:  # compute (and store) embeddings if not present
+            transform, _ = worker_probe_transforms({"probe": {"transform_policy": DENSITY_ENCODER_TRANSFORM_POLICY}})
+            reference_loader = get_tcga_loader(Path(self._data_cfg["dataset_dir"]), transform, self._batch_size)
+            embeddings, slide_ids = [], []  # one (K, 1536) CPU chunk and K slide ids per forward pass
+            with torch.inference_mode():
+                for image_batch, slide_id_batch in reference_loader:
+                    embeddings.append(self._compute_density_encoder_embeddings(density_encoder, image_batch.to(self._device)).cpu())
+                    slide_ids += slide_id_batch
+            embeddings = torch.cat(embeddings)  # (N_ref, 1536) on the CPU
+            reference_dir.mkdir(parents=True, exist_ok=True)
+            torch.save(embeddings, cache_path)
+            slide_ids_path.write_text(json.dumps(slide_ids))
+        return embeddings.to(self._device), slide_ids  # (N_ref, 1536) on the device
+    
+    def _compute_density_encoder_embeddings(self, density_encoder, image_batch):  # (B, 3, 224, 224) in [0, 1] -> (B, 1536) unit vectors
+        density_encoder_mean = torch.tensor(DENSITY_ENCODER_MEAN).reshape(3, 1, 1).to(self._device)
+        density_encoder_std = torch.tensor(DENSITY_ENCODER_STD).reshape(3, 1, 1).to(self._device)
+        features = density_encoder.probe_features((image_batch - density_encoder_mean) / density_encoder_std)  # (B, 1536) 
+        return normalize(features, dim=1)  # (K, 1536) unit vectors
+
+    # -------------------------------------------------------------------------------------------------
+    # PERTURBATION EXPERIMENTS
+    # -------------------------------------------------------------------------------------------------
 
     # runs each experiment type on the given tiles (validation or test) until each intensity bucket holds one tile of every batch, then returns each type's SAE codes against its intensity
     # also returns the first kept tile per (type, bucket) for the debug plot
@@ -95,6 +167,9 @@ class ConfidenceSAE:
         num_buckets = coverage["buckets"]  # per type
         assert coverage["batch_size"] % num_buckets == 0, "batch_size must be divisible by buckets"
         quota = coverage["batch_size"] // num_buckets  # tiles each bucket takes per batch
+        # nanopath preprocessing constants
+        nanopath_mean = torch.tensor(self._data_cfg["mean"]).reshape(3, 1, 1).to(self._device)
+        nanopath_std = torch.tensor(self._data_cfg["std"]).reshape(3, 1, 1).to(self._device)
         kept = {}  # type name to (kept perturbed tiles on the device, their intensities)
         for name in self._cfg["perturbations"]["methods"]:
             low, high = self._cfg["perturbations"]["strength_ranges"][name]  # this type's range from the config
@@ -141,7 +216,8 @@ class ConfidenceSAE:
             codes = []  # one (K, dict_size) CPU tensor per chunk, K = batch_size except the last chunk (the remainder)
             for start in range(0, len(perturbed_tiles), self._batch_size):
                 perturbed_batch = torch.stack(perturbed_tiles[start:start + self._batch_size])  # (K, 3, H, W) the perturbed tiles
-                normalized = (perturbed_batch - self._mean) / self._std  # (K, 3, H, W) the model input
+                # we explicitly do not use transform here as it takes a PIL image and would resize again (instead only the normalization is implemented here)
+                normalized = (perturbed_batch - nanopath_mean) / nanopath_std  # (K, 3, H, W) the model input
                 hook_storage.clear()  # the hooks hold this dict, so clear it in place
                 with torch.inference_mode():
                     self._model(normalized)
@@ -250,7 +326,7 @@ class ConfidenceSAE:
 
     def plot(self):
         layer_name = self.results["layer_name"]
-        row_names = self._cfg["perturbations"]["methods"]  # one row per perturbation type
+        row_names = list(self.results["test_correlations"])  # one row per factor: the perturbation types, then density
         figures = {}
 
         # one row per experiment: the histogram of every latent's signed correlation over a fixed [-1, 1] axis
@@ -331,9 +407,10 @@ class ConfidenceSAE:
 
         debug = self.results["debug"]
         num_buckets = self._cfg["perturbations"]["coverage"]["buckets"]
-        figure = Figure(figsize=(2.4 * num_buckets + 6, 2.6 * len(row_names)))
-        axes = figure.subplots(len(row_names), num_buckets + 3, squeeze=False, gridspec_kw={"width_ratios": [1] * num_buckets + [0.3, 1, 1]})
-        for row, name in zip(axes, row_names):
+        perturbation_names = self._cfg["perturbations"]["methods"]  # the debug tiles exist only for perturbation types
+        figure = Figure(figsize=(2.4 * num_buckets + 6, 2.6 * len(perturbation_names)))
+        axes = figure.subplots(len(perturbation_names), num_buckets + 3, squeeze=False, gridspec_kw={"width_ratios": [1] * num_buckets + [0.3, 1, 1]})
+        for row, name in zip(axes, perturbation_names):
             entries = debug[name]
             for axis, entry in zip(row, entries):
                 if entry is None:  # bucket left empty, so no tile

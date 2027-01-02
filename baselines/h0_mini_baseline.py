@@ -14,6 +14,10 @@ from safetensors.torch import load_file
 
 from baselines.dinov2_small_baseline import run_frozen_baseline
 
+H0_MINI_MEAN = [0.707223, 0.578729, 0.703617]
+H0_MINI_STD = [0.211883, 0.230117, 0.177517]
+H0_MINI_TRANSFORM_POLICY = "bicubic224_crop224"  # resize to 224, then center crop
+
 
 class H0MiniModel(nn.Module):
     def __init__(self, backbone):
@@ -53,5 +57,5 @@ if __name__ == "__main__":
     run_frozen_baseline(
         __file__, "baseline-h0-mini", "h0-mini-vitb14-reg-distilled-untouched",
         "h0mini_vitb14_reg", "/data/H0-mini", "/data/$USER/nanopath/baselines/h0-mini",
-        85_739_520, "bicubic224_crop224", [0.707223, 0.578729, 0.703617], [0.211883, 0.230117, 0.177517],
+        85_739_520, H0_MINI_TRANSFORM_POLICY, H0_MINI_MEAN, H0_MINI_STD,
     )

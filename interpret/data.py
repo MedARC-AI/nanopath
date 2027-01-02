@@ -15,7 +15,7 @@ from probe import BENCHMARKING_DIR
 
 
 # -------------------------------------------------------------------------------------------------
-# SOURCE DATASETS
+# PROBING DATASETS
 # -------------------------------------------------------------------------------------------------
 
 # PathoROB Camelyon tiles, loaded as in probe.py's PathoROB probe. Reimplemented because that code is inline in a larger
@@ -71,6 +71,47 @@ def load_dataset(identifier, dataset_roots):
         return UCLALungDataset(Path(dataset_roots["ucla_lung"]))
     raise KeyError(f"Unknown dataset '{identifier}'; add it to load_dataset in interpret/data.py")
 
+# -------------------------------------------------------------------------------------------------
+# TCGA DATASET
+# -------------------------------------------------------------------------------------------------
+
+# TCGA tiles (eg for the density reference): every tile of the shards without filtering on tissue_fraction, all patients, no augmentation and no resampling.
+# we could not reuse TCGATileDataset in dataloader.py because it augments and resamples the images, so we re-implemented only the minimal set of parts that we actually need. 
+class TCGADataset(torch.utils.data.Dataset):
+    def __init__(self, dataset_dir):
+        self.shards = sorted(dataset_dir.glob("shard-*.arrow"))
+        self.jpegs = []
+        self.slide_ids = []  # the slide of each tile: the first folder of its path
+        for shard_path in self.shards:
+            shard_file = pa.ipc.open_file(str(shard_path))
+            shard_table = shard_file.read_all()
+            self.jpegs += shard_table["jpeg"].to_pylist()
+            # derive slide_id for tiles
+            paths = shard_table["path"].to_pylist()
+            ids = []
+            for p in paths:
+                # prepare.py writes path as "{svs stem}/{x}_{y}_{level}.jpg", so the part before the slash is the slide specific information
+                assert p.count("/") == 1 and p.startswith("TCGA-") and p.endswith(".jpg"), f"unexpected path format in {shard_path}"
+                ids.append(p.split("/")[0])
+            self.slide_ids += ids
+
+    def __len__(self):
+        return len(self.jpegs)
+
+    def __getitem__(self, idx):
+        jpeg_bytes = self.jpegs[idx]
+        jpeg_stream = io.BytesIO(jpeg_bytes)
+        with Image.open(jpeg_stream) as img:
+            tile = img.convert("RGB")
+        return tile, self.slide_ids[idx]
+
+# batches of (tiles transformed on the CPU, their slide names), the device move is left to the caller
+def get_tcga_loader(dataset_dir, transform, batch_size):
+    return torch.utils.data.DataLoader(TCGADataset(dataset_dir), 
+                                       batch_size=batch_size,
+                                       collate_fn=lambda pairs: (
+                                           torch.stack([transform(tile) for tile, _ in pairs]),  # collate tiles into tensor
+                                           [slide_id for _, slide_id in pairs]))  # collate ids into list 
 
 # -------------------------------------------------------------------------------------------------
 # ACTIVATION DATASETS

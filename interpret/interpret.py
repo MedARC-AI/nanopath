@@ -366,14 +366,16 @@ def run_pipeline(name, checkpoint_path, results_dir, activation_cache_dir, cfg, 
 SKIPPED_ON_BASELINE = ["full_image_sae", "confidence_sae"]
 
 
+# Usage: python -m interpret.interpret CONFIG.yaml checkpoint_path=... activation_cache_dir=... results_dir=... [baseline_checkpoint_path=...]
+#
 # Everything computes on ONE device (the GPU). main() picks it and moves the model to it; the activation datasets hold CPU tensors and move
 # the blocks and batches they serve to that device, so the methods never move data between devices.
 def main():
 
     # ---- SETUP ----
     device = "cuda"
-    # Usage: python -m interpret.interpret CONFIG.yaml checkpoint_path=... activation_cache_dir=... results_dir=... [baseline_checkpoint_path=...]
-    cfg = yaml.safe_load(Path(sys.argv[1]).read_text())
+    config_text = Path(sys.argv[1]).read_text()
+    cfg = yaml.safe_load(os.path.expandvars(config_text))  # if any paths include it, expand usage of $USER
     icfg = cfg["interpret"]
     for arg in sys.argv[2:]:
         key, value = arg.split("=", 1)
